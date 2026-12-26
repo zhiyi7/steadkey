@@ -187,7 +187,8 @@ class BlueKeyBackupConverterTests(unittest.TestCase):
         self.assertEqual(report.large_blob_migrated, 1)
         self.assertEqual(report.large_blob_unmigrated, 0)
         self.assertEqual(report.hmac_secret_passkeys, 1)
-        self.assertTrue(any("hmac-secret" in w for w in report.warnings))
+        self.assertEqual(report.hmac_secret_entries, ["example.test (alice)"])
+        self.assertTrue(any("hmac-secret" in w and "example.test (alice)" in w for w in report.warnings))
         for name in conv.KIND_NAMES.values():
             self.assertEqual(report.counts[name], 1)
 
@@ -198,6 +199,49 @@ class BlueKeyBackupConverterTests(unittest.TestCase):
             return
         ble_entries = ble.backup_entries(header, new_key, frames)
         self.assertEqual(len(ble_entries), len(entries))
+
+    def test_hmac_secret_warning_lists_sites_and_sanitizes_metadata(self):
+        def make_passkey(cred_id: bytes, rp_id: bytes, user_name: bytes, flags: int) -> tuple[int, bytes]:
+            return (
+                conv.KIND_PASSKEY,
+                conv._cbor_encode([
+                    cred_id,
+                    rp_id,
+                    b"\x11" * 16,
+                    user_name,
+                    b"\x33" * 32,
+                    b"",
+                    1,
+                    flags,
+                ]),
+            )
+
+        entries = [
+            make_passkey(b"\x01" * 32, b"alpha.test", b"user@alpha.test", 0x0B),
+            make_passkey(b"\x02" * 32, b"ignored.test", b"bob", 0x03),
+            make_passkey(b"\x03" * 32, b"", b"no-site", 0x0B),
+            make_passkey(b"\x04" * 32, b"ctrl\x1b[31m.test", b"", 0x0B),
+        ]
+        old_archive, _, _ = _build_bluekey_archive(entries)
+        _, report = conv.convert_backup_bytes(old_archive, PASSWORD)
+
+        self.assertEqual(report.hmac_secret_passkeys, 3)
+        self.assertEqual(
+            report.hmac_secret_entries,
+            [
+                "alpha.test (user@alpha.test)",
+                "<unknown site> (no-site)",
+                "ctrl\\x1b[31m.test (<no account>)",
+            ],
+        )
+        warning = next(w for w in report.warnings if "hmac-secret" in w)
+        self.assertIn("  - alpha.test (user@alpha.test)", warning)
+        self.assertIn("  - <unknown site> (no-site)", warning)
+        self.assertIn("  - ctrl\\x1b[31m.test (<no account>)", warning)
+        self.assertNotIn("ignored.test", warning)
+        self.assertNotIn("\x1b", warning)
+        # Ensure private key material bytes are never leaked in output.
+        self.assertNotIn("33" * 16, warning)
 
     def test_unmigrated_large_blob_is_preserved_with_warning(self):
         unknown_key = b"\x55" * 32

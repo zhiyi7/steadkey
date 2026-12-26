@@ -14,8 +14,9 @@ Changes performed:
     entries encrypted under "BlueKey largeBlobKey v1" to
     "SteadKey largeBlobKey v1" using the resident passkeys inside the same
     archive, recomputing the trailing SHA-256[:16] checksum.
-  - Reports warnings for hmac-secret passkeys (whose CredRandom domain label
-    changed) and for any largeBlobs entries that cannot be migrated.
+  - Reports warnings listing hmac-secret passkeys (RP ID and account name,
+    since the CredRandom domain label changed) and any largeBlobs entries that
+    cannot be migrated.
 
 No secrets, passwords, private scalars, or TOTP seeds are ever printed.
 """
@@ -98,9 +99,24 @@ class BackupError(ValueError):
 class ConversionReport:
     counts: Counter[str] = field(default_factory=Counter)
     hmac_secret_passkeys: int = 0
+    hmac_secret_entries: list[str] = field(default_factory=list)
     large_blob_migrated: int = 0
     large_blob_unmigrated: int = 0
     warnings: list[str] = field(default_factory=list)
+
+
+def _format_passkey_label(rp_id: object, user_name: object) -> str:
+    def _clean(raw: object, fallback: str) -> str:
+        if not isinstance(raw, bytes) or not raw:
+            return fallback
+        text = raw.decode("utf-8", errors="replace")
+        # Escape non-printable characters to prevent terminal control injection.
+        cleaned = "".join(ch if ch.isprintable() else f"\\x{ord(ch):02x}" for ch in text)
+        return cleaned if cleaned else fallback
+
+    rp = _clean(rp_id, "<unknown site>")
+    user = _clean(user_name, "<no account>")
+    return f"{rp} ({user})"
 
 
 # ---------- minimal strict CBOR codec (no external cbor2 dependency) ----------
@@ -433,6 +449,8 @@ def _inspect_and_migrate_entries(
             parsed = _cbor_decode_exact(payload)
             if not isinstance(parsed, list) or len(parsed) != 8:
                 raise BackupError("Invalid passkey entry structure in backup archive")
+            rp_id = parsed[1]
+            user_name = parsed[3]
             key_material = parsed[4]
             flags = parsed[7]
             if not isinstance(key_material, bytes) or not isinstance(flags, int) or isinstance(flags, bool):
@@ -441,12 +459,15 @@ def _inspect_and_migrate_entries(
                 large_blob_passkeys.append(key_material)
             if flags & FLAG_HMAC_SECRET:
                 report.hmac_secret_passkeys += 1
+                report.hmac_secret_entries.append(_format_passkey_label(rp_id, user_name))
 
     if report.hmac_secret_passkeys:
+        details = "\n  - " + "\n  - ".join(report.hmac_secret_entries)
         report.warnings.append(
             f"{report.hmac_secret_passkeys} passkey(s) use hmac-secret; SteadKey changed the "
             "CredRandom domain label ('BlueKey CredRandom v1' -> 'SteadKey CredRandom v1'), "
-            "so sites relying on previous hmac-secret outputs must be re-enrolled."
+            "so sites relying on previous hmac-secret outputs must be re-enrolled:"
+            f"{details}"
         )
 
     output_entries: list[tuple[int, bytes]] = []
