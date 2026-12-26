@@ -15,8 +15,10 @@ enum { DEVICE_REPORTED_VAULT_FORMAT = 7 };
 
 static uint8_t native_phase(void)
 {
+    if (!steadkey_runtime_available()) return 4;
     pin_vault_status pin;
-    return pin_vault_get_status(&pin) == STEADKEY_OK && pin.change_pending ? 1 : 0;
+    if (pin_vault_get_status(&pin) != STEADKEY_OK) return 4;
+    return pin.change_pending ? 1 : 0;
 }
 
 steadkey_device_hello steadkey_device_read_hello(void)

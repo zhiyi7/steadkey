@@ -191,6 +191,11 @@ else()
     target_link_options(steadkey_device_reset_host PRIVATE -Wl,--gc-sections)
 endif()
 
+add_executable(steadkey_device_phase_host device_phase_test.c ../../../firmware/main/usecase/device.c)
+target_include_directories(steadkey_device_phase_host BEFORE PRIVATE
+    include ../../../firmware/main)
+target_compile_options(steadkey_device_phase_host PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+
 add_executable(steadkey_usb_otp_wire_host usb_otp_wire_test.c
     ../../../firmware/main/protocol/usb_otp_reports.c ../../../firmware/main/protocol/usb_otp_wire.c
     ../../../firmware/main/auth/usb_otp_presence.c)

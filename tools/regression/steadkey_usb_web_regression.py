@@ -723,6 +723,10 @@ def run_live(args):
         client.open()
         client.hello()
         client.handshake(carrier=CARRIER_USB)
+        verify(client.vault_phase != 4,
+               "Vault storage unavailable (vaultPhase=4); check boot logs or legacy BlueKey Vault data")
+        verify(client.vault_phase in (0, 1, 2, 3),
+               f"Unexpected vaultPhase={client.vault_phase} from device.hello")
         print(f"PASS hybrid P-256 + ML-KEM-768 handshake (carrier=2, vaultPhase={client.vault_phase})", flush=True)
 
         fwd = client.send("ctap.forward", {"request": b"\x04"})

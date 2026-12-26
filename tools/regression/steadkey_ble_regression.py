@@ -406,7 +406,9 @@ class Board:
         opened = await self.private_plain("device.hello", {})
         verify(isinstance(opened.get(1), str) and bool(opened[1]), "Relay hello supplies the macOS device name")
         verify(isinstance(opened.get(2), int) and opened[2] >= 20, "Relay hello frame size")
-        verify(opened.get(3) in (0, 1, 2, 3, 4), "Relay hello Vault state")
+        verify(opened.get(3) != 4,
+               "Vault storage unavailable (vaultPhase=4); check boot logs or legacy BlueKey Vault data")
+        verify(opened.get(3) in (0, 1, 2, 3), "Relay hello Vault state")
         self.relay_limit = opened[2]
         await self.open_private_channel()
 

@@ -239,6 +239,7 @@ def inside_host(rp2350_oath=False):
         print(run([str(build / "steadkey_otp_slot_native_host")]), flush=True)
         for scenario in ("data", "settings", "erase", "bond-failure", "erase-failure", "fido"):
             print(run([str(build / "steadkey_device_reset_host"), scenario]), flush=True)
+        print(run([str(build / "steadkey_device_phase_host")]), flush=True)
         print(run([str(build / "steadkey_public_suffix_host")]), flush=True)
         for layer in ("dispatch", "gesture"):
             run([str(build / f"steadkey_button_{layer}_host")])
