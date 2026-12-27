@@ -141,6 +141,7 @@ endif()
 add_executable(steadkey_button_dispatch_host ../button_dispatch_host_test.c
     ../../../firmware/main/input/button_dispatch.c)
 add_executable(steadkey_button_gesture_host ../button_gesture_host_test.c
+    ../touch_filter_host_test.c ../../../firmware/boards/esp32-s3/touch_filter.c
     ../../../firmware/platform/common/button_gesture.c)
 foreach(target steadkey_button_dispatch_host steadkey_button_gesture_host)
     target_include_directories(${target} PRIVATE ../../../firmware/main)

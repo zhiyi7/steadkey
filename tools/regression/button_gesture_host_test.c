@@ -27,8 +27,11 @@ static void reset(board_gesture_state *s, bool down)
     board_gesture_reset(s, 10, down, 0);
 }
 
+void test_s3_touch_filter(void);
+
 int main(void)
 {
+    test_s3_touch_filter();
     board_gesture_state s;
     reset(&s, false);
     board_gesture_set_click_ms(&s, 700); /* Bad or missing settings use 300 ms. */

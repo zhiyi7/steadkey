@@ -13,6 +13,7 @@ set(STEADKEY_BOARD_SOURCES
     "${s3_board}/image_identity.c"
     "${s3_board}/gpio.c"
     "${s3_board}/button_input.c"
+    "${s3_board}/touch_filter.c"
     "${STEADKEY_FIRMWARE}/platform/common/button_gesture.c"
     "${s3_board}/gpio_capabilities.c"
     "${steadkey_esp_idf}/security.c"
