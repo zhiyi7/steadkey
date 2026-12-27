@@ -84,7 +84,7 @@ static bool touch_measured(touch_sensor_handle_t sensor, const touch_meas_done_e
     const int64_t at = esp_timer_get_time();
     uint32_t smooth = 0;
     if (touch_channel_read_data(event->chan, TOUCH_CHAN_DATA_TYPE_SMOOTH, &smooth) != ESP_OK)
-        smooth = 0;
+        return false;
     const touch_action action = touch_filter_sample(&filter, at, smooth);
     atomic_store_explicit(&last_measure_us, (unsigned)at, memory_order_release);
     if (action == TOUCH_NONE) return false;

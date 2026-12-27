@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { TOUCH_MAX_GAP_US = 32000 };
+enum { TOUCH_MAX_GAP_US = 120000 };
 
 typedef enum {
     TOUCH_SETTLE, TOUCH_IDLE, TOUCH_RISING, TOUCH_DOWN, TOUCH_FALLING
@@ -11,13 +11,9 @@ typedef enum {
 
 typedef struct {
     touch_phase phase;
-    int64_t last, since, quiet, tracking, changed, stable, weak, cooldown;
-    int64_t idle_since, idle_last;
-    int32_t low, high, previous, anchor, weak_anchor;
-    int32_t base, upper; /* Q8 */
-    bool band;        /* Current sample uses the upper reference. */
-    bool wide;        /* This contact has visited the upper band. */
-    bool upper_press, weak_press;
+    int64_t last, settle_start, since, down_since, quiet, cooldown;
+    int32_t low, high, previous;
+    int32_t base, noise; /* Q8 */
 } touch_filter;
 
 typedef enum {

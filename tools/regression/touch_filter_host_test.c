@@ -42,34 +42,72 @@ void test_s3_touch_filter(void)
     /* Held through power-up, then released to the actual idle level. */
     start(16000);
     sample(14000, 1200);
-    sample(14250, 96);
-    sample(14000, 480);
-    assert(!count);
-    sample(14250, 480);
+    sample(14320, 80);
     sample(14000, 160);
     assert(count == 1 && event.key.gesture == BUTTON_CLICK_1);
-    sample(14000, 600);
-    sample(14290, 3200);
-    sample(14000, 160);
+
+    /* Quick and strong contacts across the old 6%-16% dead zone work directly. */
+    for (unsigned peak = 14350; peak <= 16500; peak += 450) {
+        start(14000);
+        sample(peak, 64);
+        sample(14000, 120);
+        assert(count == 1 && event.key.gesture == BUTTON_CLICK_1);
+    }
+
+    /* Two consecutive long presses stay reliable even with strong contacts. */
+    start(14000);
+    sample(15200, 3200);
+    sample(14000, 240);
+    assert(count == 1 && event.key.gesture == BUTTON_HOLD_REACHED && event.held_us >= 3000000);
+    sample(15200, 3200);
+    sample(14000, 240);
     assert(count == 2 && event.key.gesture == BUTTON_HOLD_REACHED && event.held_us >= 3000000);
 
-    /* A weak contact must settle and return to idle, not to another grip. */
+    /* Slow upward drift (e.g. thermal/enclosure settling) never triggers a phantom hold. */
     start(14000);
-    for (int i = 0; i < 16; ++i) sample(i % 2 ? 14250 : 14290, 40);
-    sample(14000, 640);
-    sample(14260, 440);
-    sample(14180, 160);
-    sample(14000, 160);
-    assert(!count);
+    for (int i = 1; i <= 120; ++i) sample(14000 + i * 8, 200); /* +960 (+6.9%) over 24 s */
+    assert(!count && !pin.down && filter.phase == TOUCH_IDLE);
 
-    /* Moving between two idle plateaus must not cause a click. */
+    /* Post-release negative undershoot followed by recovery must not latch a phantom hold. */
+    start(15080);
+    for (int i = 0; i < 3; ++i) {
+        sample(16000, 160);
+        sample(14760, 1000);
+    }
+    sample(14560, 800);
+    sample(15080, 4000);
+    assert(count == 3 && event.key.gesture == BUTTON_CLICK_1 && !pin.down && filter.phase == TOUCH_IDLE);
+
+    /* A noisy startup still finishes settling within the hard cap. */
+    now = pending = count = 0;
+    filter = (touch_filter){0};
+    board_gesture_reset(&pin, 7, false, 0);
+    board_gesture_set_single_only(&pin, true);
+    pin.next_hold_ms = 3000;
+    for (int i = 0; i < 140; ++i) sample(i % 2 ? 14000 : 14200, 8);
+    assert(!count && filter.phase == TOUCH_IDLE);
+
+    /* Brief spikes and corrupted readings do not trigger or wipe the baseline. */
     start(14000);
-    sample(15600, 1600);
-    sample(14000, 800);
-    assert(!count);
-    sample(16800, 3600);
-    sample(15600, 200);
+    sample(14600, 24);
+    sample(14000, 240);
+    assert(touch_filter_sample(&filter, now + 8000, 0) == TOUCH_NONE);
+    assert(filter.phase == TOUCH_IDLE && !count);
+
+    /* Stuck elevation longer than any hold rebases cleanly without locking up. */
+    start(14000);
+    sample(15600, 10200);
     assert(count == 1 && event.key.gesture == BUTTON_HOLD_REACHED && !pin.down);
+    sample(16800, 80);
+    sample(15600, 160);
+    assert(count == 2 && event.key.gesture == BUTTON_CLICK_1);
+
+    /* Brief scheduling gaps (< TOUCH_MAX_GAP_US) keep the active filter intact. */
+    start(14000);
+    now += 64000;
+    sample(14400, 80);
+    sample(14000, 160);
+    assert(count == 1 && event.key.gesture == BUTTON_CLICK_1);
 
     /* Releasing just before a deadline wins even during release validation. */
     start(14000);
@@ -80,7 +118,7 @@ void test_s3_touch_filter(void)
     /* Incomplete IRQ history and candidates spanning a route change are lost. */
     start(14000);
     sample(14400, 320);
-    now += 50000;
+    now += 200000;
     sample(14000, 1040);
     sample(14400, 16);
     assert(pending);
@@ -94,7 +132,7 @@ void test_s3_touch_filter(void)
         start(14000);
         board_gesture_set_single_only(&pin, false);
         for (unsigned i = 0; i < n; ++i) {
-            sample(14400, 96);
+            sample(14400, 80);
             sample(14000, 120);
         }
         sample(14000, 400);

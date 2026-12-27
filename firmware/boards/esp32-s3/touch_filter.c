@@ -1,12 +1,29 @@
 #include "touch_filter.h"
 
-/* Integer math only in the measurement ISR. Thresholds in basis points
- * relative to the active idle level, never absolute electrode counts. */
+/* Integer math only in the measurement ISR. Single adaptive baseline with
+ * noise-scaled hysteresis and no enclosure-specific band cutoffs. */
 enum {
-    LOW_PRESS = 215, LOW_RELEASE = 145, WEAK_PRESS = 172, WEAK_RELEASE = 160,
-    UPPER_PRESS = 440, UPPER_RELEASE = 300,
-    BAND_BOUNDARY = 780, UPPER_OFFSET = 1130,
-    IDLE_TOLERANCE = 60, WEAK_TOLERANCE = 12,
+    MIN_PRESS_BPS = 200,           /* 2.00% minimum press delta */
+    RELEASE_RATIO_BPS = 6500,      /* release at 65% of active press threshold */
+    NOISE_MULT = 10,               /* scale threshold above high-frequency jitter */
+    NOISE_CAP_BPS = 150,           /* clamp noise estimate at 1.50% of baseline */
+    IDLE_BAND_BPS = 60,            /* +/-0.60% quiet band around baseline */
+    NOISE_STEP_BPS = 80,           /* ignore large jumps when learning idle noise */
+    SNAP_DROP_BPS = 500,           /* -5.00% sustained drop snaps baseline down */
+    SETTLE_SPAN_BPS = 50,          /* +/-0.50% target quiet span during startup */
+    SETTLE_MIN_US = 400000,        /* minimum startup settle duration */
+    SETTLE_MAX_US = 1000000,       /* hard cap so noisy enclosures still arm */
+    SNAP_DROP_US = 300000,         /* sustained drop before downward snap */
+    DROP_COOLDOWN_US = 120000,
+    TAU_DOWN_US = 5000000,         /* slow downward tracking resists release undershoot */
+    TAU_UP_IDLE_US = 2000000,      /* continuous upward drift tracking (idle) */
+    TAU_UP_HIGH_US = 5000000,      /* slower upward tracking below press threshold */
+    TAU_NOISE_US = 400000,         /* high-frequency noise EMA */
+    PRESS_DEBOUNCE_US = 40000,     /* press confirmation delay */
+    RISING_TIMEOUT_US = 400000,    /* abort stalled rising candidate */
+    RELEASE_DEBOUNCE_US = 60000,   /* release confirmation delay */
+    MAX_HOLD_REBASE_US = 10000000, /* safety rebase for stuck elevation / new grip */
+    REBASE_COOLDOWN_US = 200000,
 };
 
 static int32_t fraction(int32_t value, int32_t units)
@@ -14,30 +31,57 @@ static int32_t fraction(int32_t value, int32_t units)
     return (int32_t)(((int64_t)value * units + 5000) / 10000);
 }
 
-static bool outside(int32_t value, int32_t center, int32_t width)
+static int32_t abs32(int32_t value)
 {
-    return value < center - width || value > center + width;
+    return value < 0 ? -value : value;
 }
 
-static touch_action settle(touch_filter *s, int64_t now, int32_t value)
+static int32_t ema_step(int32_t current_q8, int32_t target_q8, int64_t elapsed, int64_t tau)
 {
-    const int32_t span = fraction(value, 50);
-    if (!s->since || value > s->low + span || value < s->high - span) {
+    const int32_t diff = target_q8 - current_q8;
+    if (!diff || elapsed <= 0) return current_q8;
+    if (elapsed >= tau) return target_q8;
+    int32_t step = (int32_t)(((int64_t)diff * elapsed) / tau);
+    if (!step) step = diff > 0 ? 1 : -1;
+    return current_q8 + step;
+}
+
+static touch_action settle(touch_filter *s, int64_t now, int64_t elapsed, int32_t value)
+{
+    const int32_t span = fraction(value, SETTLE_SPAN_BPS);
+    if (!s->settle_start) {
+        s->settle_start = s->since = now;
+        s->low = s->high = s->previous = value;
+        s->base = value * 256;
+        s->noise = 0;
+        return TOUCH_NONE;
+    }
+    if ((value > s->low + span || value < s->high - span) &&
+        now - s->settle_start < SETTLE_MAX_US) {
         s->since = now;
         s->low = s->high = value;
         s->base = value * 256;
     }
     if (value < s->low) s->low = value;
     if (value > s->high) s->high = value;
-    s->base += (value * 256 - s->base) / 12;
-    if (now - s->since >= 480000) s->phase = TOUCH_IDLE;
+    const int32_t step = abs32(value - s->previous);
+    s->previous = value;
+    s->base = ema_step(s->base, value * 256, elapsed, 100000);
+    s->noise = ema_step(s->noise, step * 256, elapsed, TAU_NOISE_US);
+    if (now - s->since >= SETTLE_MIN_US || now - s->settle_start >= SETTLE_MAX_US) {
+        const int32_t base = (s->base + 128) / 256;
+        const int32_t cap = fraction(base, NOISE_CAP_BPS) * 256;
+        if (s->noise > cap) s->noise = cap;
+        s->phase = TOUCH_IDLE;
+        s->since = 0;
+    }
     return TOUCH_NONE;
 }
 
 touch_action touch_filter_sample(touch_filter *s, int64_t now, uint32_t smooth)
 {
-    if (smooth < 100 || smooth > 0x3fffff ||
-        (s->last && (now <= s->last || now - s->last > TOUCH_MAX_GAP_US))) {
+    if (smooth < 100 || smooth > 0x3fffff) return TOUCH_NONE;
+    if (s->last && (now <= s->last || now - s->last > TOUCH_MAX_GAP_US)) {
         const bool armed = s->phase != TOUCH_SETTLE;
         *s = (touch_filter){0};
         return armed ? TOUCH_CANCEL : TOUCH_NONE;
@@ -45,115 +89,89 @@ touch_action touch_filter_sample(touch_filter *s, int64_t now, uint32_t smooth)
     const int64_t elapsed = s->last ? now - s->last : 0;
     s->last = now;
     const int32_t value = (int32_t)smooth;
-    if (s->phase == TOUCH_SETTLE) return settle(s, now, value);
+    if (s->phase == TOUCH_SETTLE) return settle(s, now, elapsed, value);
 
+    const int32_t step = abs32(value - s->previous);
+    s->previous = value;
     const int32_t base = (s->base + 128) / 256;
-    /* A held start can hide the lower idle level. Require a sustained drop. */
-    if (s->phase == TOUCH_IDLE && value < base - fraction(base, 350)) {
+
+    /* A held start or releasing a grip can leave the baseline too high.
+     * Require a sustained drop before snapping downward. */
+    if (s->phase == TOUCH_IDLE && value < base - fraction(base, SNAP_DROP_BPS)) {
         if (!s->quiet) s->quiet = now;
-        if (now - s->quiet >= 80000) {
+        if (now - s->quiet >= SNAP_DROP_US) {
             s->base = value * 256;
-            s->upper = 0;
-            s->tracking = s->quiet = 0;
-            s->cooldown = now + 160000;
+            s->noise = 0;
+            s->quiet = 0;
+            s->cooldown = now + DROP_COOLDOWN_US;
         }
         return TOUCH_NONE;
     }
     s->quiet = 0;
 
-    /* A change of grip can move the idle level to a second plateau.
-     * Seed it relative to the lower baseline and track only near-idle samples. */
-    const bool band = value >= base + fraction(base, BAND_BOUNDARY);
-    const int32_t upper = s->upper ? (s->upper + 128) / 256 : base + fraction(base, UPPER_OFFSET);
-    const int32_t ref = band ? upper : base;
-    const int32_t delta = value - ref;
-    const bool active = delta >= fraction(ref, band ? UPPER_PRESS : LOW_PRESS);
-    const bool keep = delta >= fraction(ref, band ? UPPER_RELEASE : LOW_RELEASE);
-    if (outside(value, s->anchor, fraction(base, 50))) {
-        s->stable = now;
-        s->anchor = value;
-    }
-    if (s->previous && (outside(value, s->previous, fraction(base, 450)) || band != s->band))
-        s->changed = now;
-    s->previous = value;
-    s->band = band;
-    const bool calm = now - s->changed > 650000;
-    /* Weak touches require a quiet approach, a narrow plateau lasting 280 ms
-     * and a return to idle. A slow grip change alone must not relax the gate. */
-    const bool weak = !band && calm && delta >= fraction(base, WEAK_PRESS) &&
-        s->idle_last - s->idle_since >= 360000;
+    const int32_t delta = value - base;
+    const int32_t min_press = fraction(base, MIN_PRESS_BPS);
+    const int32_t noise_press = ((s->noise + 128) / 256) * NOISE_MULT;
+    const int32_t press_thresh = noise_press > min_press ? noise_press : min_press;
+    const int32_t release_thresh = fraction(press_thresh, RELEASE_RATIO_BPS);
+    const bool active = delta >= press_thresh;
+    const bool keep = delta >= release_thresh;
+
     switch (s->phase) {
     case TOUCH_IDLE:
-        if (!outside(value, base, fraction(base, IDLE_TOLERANCE))) {
-            if (now - s->idle_last > 36000) s->idle_since = now;
-            s->idle_last = now;
-        }
-        if (!band && delta < fraction(base, IDLE_TOLERANCE)) {
-            const int32_t change = value * 256 - s->base;
-            s->base += (int32_t)((int64_t)change * elapsed / (change < 0 ? 80000 : 1000000));
-        }
-        if (band && delta < fraction(ref, 120) && delta > -fraction(ref, 250)) {
-            if (!s->tracking) s->tracking = now;
-            if (now - s->tracking > 300000) {
-                if (!s->upper) s->upper = upper * 256;
-                s->upper += (int32_t)((int64_t)(value * 256 - s->upper) * elapsed / 1000000);
+        if (!active) {
+            const int32_t idle_band = fraction(base, IDLE_BAND_BPS);
+            /* Estimate high-frequency jitter from sample-to-sample steps only,
+             * so slow drift or lingering offset cannot blind the detector. */
+            if (abs32(delta) <= fraction(base, NOISE_STEP_BPS) &&
+                step < fraction(base, NOISE_STEP_BPS)) {
+                const int32_t cap = fraction(base, NOISE_CAP_BPS) * 256;
+                s->noise = ema_step(s->noise, step * 256, elapsed, TAU_NOISE_US);
+                if (s->noise > cap) s->noise = cap;
             }
-        } else s->tracking = 0;
-        if ((active || (weak && now - s->idle_last < 240000)) && now >= s->cooldown &&
-            (band || (delta < fraction(base, 600) && (calm || now - s->stable >= 80000)))) {
-            s->since = s->weak = now;
-            s->weak_anchor = value;
+            const int64_t tau = delta < 0 ? TAU_DOWN_US
+                : (delta < idle_band ? TAU_UP_IDLE_US : TAU_UP_HIGH_US);
+            s->base = ema_step(s->base, value * 256, elapsed, tau);
+        }
+        if (active && now >= s->cooldown) {
+            s->since = now;
             s->phase = TOUCH_RISING;
-            s->wide = band;
             return TOUCH_PENDING;
         }
         break;
-    case TOUCH_RISING: {
-        if (!keep || now - s->since > 600000) {
+    case TOUCH_RISING:
+        if (!keep || now - s->since > RISING_TIMEOUT_US) {
             s->phase = TOUCH_IDLE;
             return TOUCH_RESUME;
         }
-        s->wide |= band;
-        if (!weak || outside(value, s->weak_anchor, fraction(base, WEAK_TOLERANCE))) {
-            s->weak = now;
-            s->weak_anchor = value;
-        }
-        const bool normal_press = active && now - s->since >= (s->wide ? 104000 : 40000) &&
-            (band || (delta < fraction(base, 600) && now - s->stable >= 20000));
-        const bool steady_press = weak && !s->wide && now - s->weak >= 280000;
-        if (normal_press || steady_press) {
-            s->upper_press = band;
-            s->weak_press = !normal_press;
+        if (active && now - s->since >= PRESS_DEBOUNCE_US) {
+            s->down_since = s->since;
             s->phase = TOUCH_DOWN;
             return TOUCH_PRESS;
         }
         break;
-    }
     case TOUCH_DOWN:
-        if (active) s->weak_press = false;
-        s->wide |= band;
-        if (band && active) s->upper_press = true;
-        if (!keep || (s->weak_press && delta < fraction(base, WEAK_RELEASE))) {
-            s->phase = TOUCH_FALLING;
+        if (now - s->down_since >= MAX_HOLD_REBASE_US) {
+            s->base = value * 256;
+            s->noise = 0;
+            s->cooldown = now + REBASE_COOLDOWN_US;
+            s->phase = TOUCH_IDLE;
+            return TOUCH_CANCEL;
+        }
+        if (!keep) {
             s->since = now;
+            s->phase = TOUCH_FALLING;
             return TOUCH_PENDING;
         }
         break;
     case TOUCH_FALLING:
-        if (keep && (!s->weak_press || delta >= fraction(base, WEAK_RELEASE))) {
+        if (keep) {
             s->phase = TOUCH_DOWN;
             return TOUCH_RESUME;
         }
-        if (now - s->since >= (s->wide ? 100000 : 60000) && (!s->wide || now - s->stable >= 96000)) {
+        if (now - s->since >= RELEASE_DEBOUNCE_US) {
             s->phase = TOUCH_IDLE;
-            s->tracking = 0;
-            if ((band && !s->upper_press) || (s->weak_press && delta > fraction(base, 70)))
-                return TOUCH_CANCEL;
             return TOUCH_RELEASE;
-        }
-        if (now - s->since > 500000) {
-            *s = (touch_filter){0};
-            return TOUCH_CANCEL;
         }
         break;
     case TOUCH_SETTLE:
