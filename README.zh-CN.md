@@ -88,7 +88,13 @@
 | **优先：[NoLogo ESP32-S3 SuperMini](docs/design/platforms/esp32-s3/README.md)** | 支持触摸确认、原生 USB 与蓝牙双栈，4 MiB（默认）或 8 MiB Flash，带 GPIO0 `BOOT` 键和 GPIO48 状态灯 |
 | **备选：[Waveshare RP2350-Zero](docs/design/platforms/rp2350/steadkey-production-protection-design.md)** | 手头已有时可直接作为纯 USB 安全密钥使用，2 或 4 MiB 外置 Flash；如计划启用芯片级物理保护，优先选择 A4 步进芯片 |
 
-基础使用**无需焊接**，直接用板载 `BOOT` 键即可完成确认；ESP32-S3 外接一根触摸电极（默认 GPIO7）即可获得接近 YubiKey 5C 的轻触体验。另备一根支持数据传输的 USB 线即可开始。
+基础使用**无需焊接**，直接用板载 `BOOT` 键即可完成确认；另备一根支持数据传输的 USB 线即可开始。
+
+### 电容触摸
+
+ESP32-S3 原生支持电容触摸（默认 GPIO7）。在塑料外壳内部贴一小片包棉锡纸，再从 GPIO7 用焊锡丝等硬连线接触锡纸，即可轻触外壳完成确认，获得接近 YubiKey 5C 的日常使用体验；未接电极时也可直接使用板载 `BOOT` 键。
+
+详见[自制电容触摸锡纸的正确接法](docs/design/platforms/esp32-s3/capacitive-touch.zh-CN.md)（含推荐尺寸对照、衬垫材料与背面绝缘要点）。
 
 ## 快速开始
 

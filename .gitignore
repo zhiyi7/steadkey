@@ -2,6 +2,7 @@
 /build/
 /build-*/
 /dist/
+/docs/images/
 /firmware/build/
 /firmware/build-*/
 firmware/managed_components/

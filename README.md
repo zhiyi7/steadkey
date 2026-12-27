@@ -88,7 +88,13 @@ See [Security Architecture & Data Protection](SECURITY.md) for full details.
 | **Recommended: [NoLogo ESP32-S3 SuperMini](docs/design/platforms/esp32-s3/README.md)** | Touch support, dual USB & BLE, 4 MiB (default) or 8 MiB flash, `BOOT` on GPIO0, status LED on GPIO48 |
 | **Alternative: [Waveshare RP2350-Zero](docs/design/platforms/rp2350/steadkey-production-protection-design.md)** | Great if you already own one for USB-only use; 2 or 4 MiB external flash (prefer revision A4 for physical protection) |
 
-**No soldering is required to start** — both boards confirm requests with the built-in `BOOT` button. Adding a simple touch electrode on the ESP32-S3 (GPIO7 by default) gives a tap-to-confirm experience close to YubiKey 5C. Just bring a USB data cable.
+**No soldering is required to start** — both boards confirm requests with the built-in `BOOT` button. Just bring a USB data cable.
+
+### Capacitive Touch
+
+The ESP32-S3 natively supports capacitive touch (GPIO7 by default). Place a small foam-padded piece of tin foil inside the plastic shell and connect it to GPIO7 with a rigid wire (such as solder wire) for a tap-to-confirm experience close to YubiKey 5C; without an electrode, the built-in `BOOT` button works directly.
+
+See the [DIY capacitive touch foil guide](docs/design/platforms/esp32-s3/capacitive-touch.md) for sizing guidelines, foam padding, and back-side insulation tips.
 
 ## Getting Started
 
