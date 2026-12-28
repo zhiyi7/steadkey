@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(steadkey_ctap_info C)
+set(firmware "${CMAKE_CURRENT_LIST_DIR}/../../../../firmware")
+include("${firmware}/cmake/firmware-version.cmake")
+set(wire "${firmware}/main/protocol/ctap_wire.c")
+add_executable(ctap_info main.c "${wire}" "${firmware}/main/protocol/cbor.c")
+target_include_directories(ctap_info PRIVATE "${firmware}/main")
+steadkey_configure_ctap_version("${wire}")

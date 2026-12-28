@@ -20,6 +20,7 @@ from fido2.ctap1 import APDU, ApduError, Ctap1
 from fido2.ctap2 import ClientPin, CredentialManagement, Ctap2
 from fido2.ctap2.pin import PinProtocolV1, PinProtocolV2
 from fido2.hid import list_descriptors, open_device
+from ctap_extensions import check_info, check_version, device_cases, release_number
 
 
 RP = "steadkey-usb-regression.invalid"
@@ -615,6 +616,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
     parser.add_argument("--pin", help="Only for an isolated test board with a temporary PIN")
+    parser.add_argument("--expect-firmware-version", metavar="X.Y.Z|omit", type=release_number,
+                        default=argparse.SUPPRESS, help="Check CTAP GetInfo 0x0e against the injected release or omission")
+    parser.add_argument("--extensions-touch", action="store_true",
+                        help="Run isolated CTAP extension cases only (PIN cache enabled, alwaysUv off, three free slots)")
+    parser.add_argument("--min-pin-rp", help="Already authorized test RP under .invalid with no authorized subdomain")
     parser.add_argument("--large-blobs-write", action="store_true",
                         help="Exercise authenticated writes on an isolated board with an empty large-blob array")
     parser.add_argument("--selection-only", action="store_true", help="Run USB checks that do not require a PIN")
@@ -628,6 +634,15 @@ def main():
     parser.add_argument("--u2f-touch", action="store_true",
                         help="Run only the U2F lifecycle; isolated board, three BOOT presses and counter changes")
     args = parser.parse_args()
+    if args.extensions_touch and (args.touch or args.full_touch or args.pin_cache_touch or args.ed25519_touch or
+                                  args.rfc9864_touch or args.es384_touch or args.selection_only or args.u2f_touch or
+                                  args.large_blobs_write):
+        parser.error("--extensions-touch is a standalone CTAP2 suite")
+    if args.min_pin_rp is not None and (not args.extensions_touch or not args.min_pin_rp.endswith(".invalid") or
+                                       len(args.min_pin_rp.encode()) > 249):
+        parser.error("--min-pin-rp needs --extensions-touch and an authorized test RP under .invalid")
+    if args.u2f_touch and hasattr(args, "expect_firmware_version"):
+        parser.error("--expect-firmware-version requires CTAP2")
     if args.large_blobs_write and (args.selection_only or args.u2f_touch):
         parser.error("--large-blobs-write requires CTAP2 PIN checks")
     if args.u2f_touch and (args.selection_only or args.touch or args.pin_cache_touch or args.ed25519_touch or
@@ -649,6 +664,11 @@ def main():
         if args.u2f_touch:
             check_u2f(device)
             return
+        if hasattr(args, "expect_firmware_version"):
+            raw = ctap.send_cbor(4)
+            check_info(raw, True)
+            check_version(raw, args.expect_firmware_version)
+            print("PASS CTAP GetInfo extensions and firmwareVersion", flush=True)
         if args.selection_only:
             check_transport(device, ctap)
             check_selection(ctap)
@@ -656,6 +676,10 @@ def main():
             check_pin_agreement(ctap)
             return
         pin = args.pin if args.pin is not None else getpass("Test PIN: ")
+        if args.extensions_touch:
+            device_cases(ctap, pin, True, touch_prompt, args.min_pin_rp)
+            print("PASS USB CTAP extensions and signed assertion continuations", flush=True)
+            return
         # Run all touch-required checks first so the operator finishes every press upfront.
         if args.touch or args.full_touch:
             check_signature(ctap, pin)

@@ -72,9 +72,12 @@ def run_group(group, extra):
         files = sorted(ROOT.glob("web/*.test.js")) + sorted(ROOT.glob("web/**/*.test.mjs"))
         execute("node", "--test", *(str(file) for file in files))
         execute("node", "tools/regression/steadkey_private_transport_test.mjs")
-    elif group in ("host", "rp-oath-host"):
+    elif group == "host":
+        execute("uv", "run", "--with", "fido2>=2,<3", "python", "-B",
+                "tools/regression/ctap_wire_host.py", timeout=480)
+    elif group == "rp-oath-host":
         execute(*docker_args(ROOT), "env", "PYTHONPATH=/project/tools", "python", "-B", "tools/regression/steadkey_regression_host.py",
-            *(["--rp2350-oath"] if group == "rp-oath-host" else []), timeout=420)
+            "--rp2350-oath", timeout=420)
     elif group in ("rp-security-host", "rp-ccid-host"):
         args = SimpleNamespace(psa_crypto=ROOT / "firmware/build/rp2350-deps/tf-psa-crypto-1.3.0",
                                pico_sdk=ROOT / "firmware/build/rp2350-deps/pico-sdk", cc="cc")

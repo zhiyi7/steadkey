@@ -154,32 +154,34 @@ static const uint8_t aaguid[16] = {
 
 void ctap_wire_write_info(cbor_writer *writer, const ctap_wire_info *info)
 {
-    const bool standard_fido = info->standard_fido, standard_pin = standard_fido || info->usb;
+    const bool usb = info->extensions == CTAP_EXT_USB;
+    const bool standard_pin = info->extensions != CTAP_EXT_NONE;
     const bool button_only = info->button_only, has_ppuat_info = info->enc_identifier != NULL;
-    const bool usb_u2f = info->usb && info->u2f_enabled;
-    cbor_head(writer, 5, 7 + standard_pin + 9 * info->usb + 2 * has_ppuat_info);
-    cbor_int(writer, 1); cbor_head(writer, 4, (info->usb ? 3 : 2) + usb_u2f);
+    const bool usb_u2f = usb && info->u2f_enabled;
+    const bool report_version = usb && STEADKEY_CTAP_FIRMWARE_VERSION != 0;
+    cbor_head(writer, 5, 7 + standard_pin + 8 * usb + report_version + 2 * has_ppuat_info);
+    cbor_int(writer, 1); cbor_head(writer, 4, (usb ? 3 : 2) + usb_u2f);
     if (usb_u2f) cbor_text(writer, "U2F_V2");
     cbor_text(writer, "FIDO_2_0"); cbor_text(writer, "FIDO_2_1");
-    if (info->usb) cbor_text(writer, "FIDO_2_3");
+    if (usb) cbor_text(writer, "FIDO_2_3");
     if (standard_pin) {
-        cbor_int(writer, 2); cbor_head(writer, 4, info->usb ? 6 : 3);
+        cbor_int(writer, 2); cbor_head(writer, 4, usb ? 6 : 3);
         cbor_text(writer, "credProtect"); cbor_text(writer, "hmac-secret");
         cbor_text(writer, "hmac-secret-mc");
-        if (info->usb) {
+        if (usb) {
             cbor_text(writer, "credBlob"); cbor_text(writer, "largeBlobKey"); cbor_text(writer, "minPinLength");
         }
     }
     cbor_int(writer, 3); cbor_bytes(writer, aaguid, sizeof(aaguid));
-    bool report_client_pin = !button_only || info->usb;
-    cbor_int(writer, 4); cbor_head(writer, 5, 3 + standard_fido + report_client_pin + 6 * info->usb);
+    bool report_client_pin = !button_only || usb;
+    cbor_int(writer, 4); cbor_head(writer, 5, 3 + standard_pin + report_client_pin + 5 * usb);
     cbor_text(writer, "rk"); cbor_bool(writer, true);
     cbor_text(writer, "up"); cbor_bool(writer, true);
-    if (standard_fido || info->usb) {
-        cbor_text(writer, "alwaysUv"); cbor_bool(writer, info->usb ? info->force_always_uv : !button_only);
+    if (standard_pin) {
+        cbor_text(writer, "alwaysUv"); cbor_bool(writer, usb ? info->force_always_uv : !button_only);
     }
     cbor_text(writer, "credMgmt"); cbor_bool(writer, true);
-    if (info->usb) {
+    if (usb) {
         cbor_text(writer, "authnrCfg"); cbor_bool(writer, true);
     }
     // Windows offers the cached-PIN touch flow only when clientPin is absent.
@@ -187,7 +189,7 @@ void ctap_wire_write_info(cbor_writer *writer, const ctap_wire_info *info)
     if (report_client_pin) {
         cbor_text(writer, "clientPin"); cbor_bool(writer, info->pin_set);
     }
-    if (info->usb) {
+    if (usb) {
         cbor_text(writer, "largeBlobs"); cbor_bool(writer, true);
         cbor_text(writer, "perCredMgmtRO"); cbor_bool(writer, true);
         cbor_text(writer, "pinUvAuthToken"); cbor_bool(writer, true);
@@ -197,22 +199,24 @@ void ctap_wire_write_info(cbor_writer *writer, const ctap_wire_info *info)
     cbor_int(writer, 6); cbor_head(writer, 4, standard_pin ? 2 : 1);
     if (standard_pin) cbor_int(writer, 2);
     cbor_int(writer, 1);
-    if (info->usb) {
+    if (usb) {
         cbor_int(writer, 7); cbor_int(writer, 8);
         cbor_int(writer, 8); cbor_int(writer, 128);
     }
-    cbor_int(writer, 9); cbor_head(writer, 4, 1); cbor_text(writer, info->usb ? "usb" : "ble");
+    cbor_int(writer, 9); cbor_head(writer, 4, 1); cbor_text(writer, usb ? "usb" : "ble");
     cbor_int(writer, 10); cbor_head(writer, 4, ALGORITHM_COUNT);
     for (size_t i = 0; i < ALGORITHM_COUNT; ++i) {
         cbor_head(writer, 5, 2);
         cbor_text(writer, "alg"); cbor_int(writer, cose_algorithms[i]);
         cbor_text(writer, "type"); cbor_text(writer, "public-key");
     }
-    if (info->usb) {
+    if (usb) {
         cbor_int(writer, 11); cbor_int(writer, info->large_blob_max);
         cbor_int(writer, 12); cbor_bool(writer, info->force_pin_change);
         cbor_int(writer, 13); cbor_int(writer, info->min_pin_length);
-        cbor_int(writer, 14); cbor_int(writer, 0x00050800);
+        if (report_version) {
+            cbor_int(writer, 14); cbor_int(writer, STEADKEY_CTAP_FIRMWARE_VERSION);
+        }
         cbor_int(writer, 15); cbor_int(writer, info->credential_blob_max);
         cbor_int(writer, 16); cbor_int(writer, 4);
         cbor_int(writer, 20); cbor_int(writer, info->credentials_remaining);
@@ -223,7 +227,13 @@ void ctap_wire_write_info(cbor_writer *writer, const ctap_wire_info *info)
     }
 }
 
-uint8_t ctap_wire_decode_make_credential(cbor_item args, size_t rp_max, size_t blob_max, ctap_wire_make_request *out)
+static bool optional_bool(cbor_item item)
+{
+    return !item.data || (item.type == 7 && (item.value == 20 || item.value == 21));
+}
+
+uint8_t ctap_wire_decode_make_credential(cbor_item args, ctap_extension_set supported,
+    size_t rp_max, size_t blob_max, ctap_wire_make_request *out)
 {
     cbor_item hash = cbor_key(args, 1), rp = cbor_field(cbor_key(args, 2), "id");
     cbor_item user_entity = cbor_key(args, 3), user = cbor_field(user_entity, "id");
@@ -240,37 +250,33 @@ uint8_t ctap_wire_decode_make_credential(cbor_item args, size_t rp_max, size_t b
     if (up.data) return STEADKEY_CTAP_STATUS_INVALID_OPTION;
     cbor_item uv = cbor_field(options, "uv");
     if (uv.data && cbor_flag(options, "uv")) return STEADKEY_CTAP_STATUS_UNSUPPORTED_OPTION;
-    cbor_item protection = cbor_field(extensions, "credProtect");
-    cbor_item hmac_secret = cbor_field(extensions, "hmac-secret");
-    cbor_item hmac_mc = cbor_field(extensions, "hmac-secret-mc");
-    cbor_item cred_blob = cbor_field(extensions, "credBlob");
-    cbor_item large_blob_ext = cbor_field(extensions, "largeBlobKey");
-    cbor_item min_pin_ext = cbor_field(extensions, "minPinLength");
-    if (protection.data && (protection.type != 0 || protection.value < 1 || protection.value > 3))
-        return STEADKEY_CTAP_STATUS_INVALID_PARAMETER;
-    if (hmac_secret.data && (hmac_secret.type != 7 || hmac_secret.value < 20 || hmac_secret.value > 21))
-        return STEADKEY_CTAP_STATUS_INVALID_PARAMETER;
-    if (hmac_mc.data && hmac_mc.type != 5)
-        return STEADKEY_CTAP_STATUS_INVALID_PARAMETER;
-    if (cred_blob.data && cred_blob.type != 2) return STEADKEY_CTAP_STATUS_INVALID_PARAMETER;
-    if (large_blob_ext.data && (large_blob_ext.type != 7 || large_blob_ext.value < 20 || large_blob_ext.value > 21))
-        return STEADKEY_CTAP_STATUS_INVALID_PARAMETER;
-    if (min_pin_ext.data && (min_pin_ext.type != 7 || min_pin_ext.value < 20 || min_pin_ext.value > 21))
-        return STEADKEY_CTAP_STATUS_INVALID_PARAMETER;
-    bool rk_enabled = cbor_flag(options, "rk");
-    bool hmac_enabled = cbor_flag(extensions, "hmac-secret");
-    bool large_blob_enabled = cbor_flag(extensions, "largeBlobKey");
-    if (large_blob_enabled && !rk_enabled) return STEADKEY_CTAP_STATUS_INVALID_OPTION;
-    bool cred_blob_ok = cred_blob.data && cred_blob.length > 0 && cred_blob.length <= blob_max;
-    bool min_pin_requested = cbor_flag(extensions, "minPinLength");
+    // CTAP §§6.1, 6.2: ignore unsupported extensions before validating their values.
+    if (supported == CTAP_EXT_NONE) extensions = (cbor_item){0};
+    const cbor_item protection = cbor_field(extensions, "credProtect");
+    const cbor_item hmac_secret = cbor_field(extensions, "hmac-secret");
+    const cbor_item hmac_mc = cbor_field(extensions, "hmac-secret-mc");
+    const cbor_item usb = supported == CTAP_EXT_USB ? extensions : (cbor_item){0};
+    const cbor_item cred_blob = cbor_field(usb, "credBlob");
+    const cbor_item large_blob = cbor_field(usb, "largeBlobKey");
+    const cbor_item min_pin = cbor_field(usb, "minPinLength");
+    const bool rk_enabled = cbor_flag(options, "rk");
+    if (large_blob.data && (!rk_enabled || large_blob.type != 7 || large_blob.value != 21))
+        return STEADKEY_CTAP_STATUS_INVALID_OPTION;
+    if (hmac_mc.data && !hmac_secret.data) return STEADKEY_CTAP_STATUS_MISSING_PARAMETER;
+    if ((protection.data && protection.type != 0) || !optional_bool(hmac_secret) ||
+        (hmac_mc.data && hmac_mc.type != 5) || (cred_blob.data && cred_blob.type != 2) ||
+        !optional_bool(min_pin)) return STEADKEY_CTAP_STATUS_UNEXPECTED_TYPE;
+    const bool hmac_enabled = hmac_secret.value == 21;
+    if ((protection.data && (protection.value < 1 || protection.value > 3)) ||
+        (hmac_mc.data && !hmac_enabled)) return STEADKEY_CTAP_STATUS_INVALID_PARAMETER;
     *out = (ctap_wire_make_request){
         .hash = hash, .rp = rp, .user = user, .name = name, .exclude = exclude,
         .auth = cbor_key(args, 8), .protocol = cbor_key(args, 9),
         .protection = protection, .cred_blob = cred_blob,
-        .hmac_mc = hmac_enabled ? hmac_mc : (cbor_item){0},
+        .hmac_mc = hmac_mc,
         .algorithm = algorithm, .resident = rk_enabled,
-        .hmac_secret = hmac_enabled, .large_blob_key = large_blob_enabled,
-        .cred_blob_ok = cred_blob_ok, .min_pin_requested = min_pin_requested,
+        .hmac_secret = hmac_enabled, .large_blob_key = large_blob.data != NULL,
+        .cred_blob_ok = cred_blob.data && cred_blob.length <= blob_max, .min_pin_requested = min_pin.value == 21,
     };
     return STEADKEY_CTAP_STATUS_OK;
 }
@@ -309,34 +315,35 @@ void ctap_wire_write_make_response(cbor_writer *writer, const ctap_wire_make_req
     if (large_blob_key) { cbor_int(writer, 5); cbor_bytes(writer, large_blob_key, 32); }
 }
 
-uint8_t ctap_wire_decode_get_assertion(cbor_item args, size_t rp_max, ctap_wire_assertion_request *out)
+uint8_t ctap_wire_decode_get_assertion(cbor_item args, ctap_extension_set supported,
+    size_t rp_max, ctap_wire_assertion_request *out)
 {
     cbor_item rp = cbor_key(args, 1), hash = cbor_key(args, 2), allow = cbor_key(args, 3);
-    cbor_item extensions = cbor_key(args, 4), hmac_input = cbor_field(extensions, "hmac-secret");
-    bool get_cred_blob = cbor_flag(extensions, "getCredBlob");
-    bool want_large_blob_key = cbor_flag(extensions, "largeBlobKey");
+    cbor_item extensions = cbor_key(args, 4);
     cbor_item options = cbor_key(args, 5), up = cbor_field(options, "up"), uv = cbor_field(options, "uv");
     bool touch = !up.data || cbor_flag(options, "up");
     if (!rp.data || !hash.data) return STEADKEY_CTAP_STATUS_MISSING_PARAMETER;
     if (rp.type != 3 || !rp.length || rp.length > rp_max ||
         !cbor_bytes_of(hash, 32) || (allow.data && allow.type != 4) ||
         (extensions.data && extensions.type != 5) ||
-        (options.data && options.type != 5) || (up.data && (up.type != 7 || up.value < 20 || up.value > 21)) ||
-        (uv.data && (uv.type != 7 || uv.value < 20 || uv.value > 21))) return STEADKEY_CTAP_STATUS_UNEXPECTED_TYPE;
+        (options.data && options.type != 5) || !optional_bool(up) || !optional_bool(uv))
+        return STEADKEY_CTAP_STATUS_UNEXPECTED_TYPE;
+    const cbor_item usb = supported == CTAP_EXT_USB ? extensions : (cbor_item){0};
+    const cbor_item blob = cbor_field(usb, "credBlob"), large_blob = cbor_field(usb, "largeBlobKey");
+    const cbor_item hmac_input = supported == CTAP_EXT_NONE ? (cbor_item){0} : cbor_field(extensions, "hmac-secret");
+    if (large_blob.data && (large_blob.type != 7 || large_blob.value != 21))
+        return STEADKEY_CTAP_STATUS_INVALID_OPTION;
+    if (!optional_bool(blob) || (hmac_input.data && hmac_input.type != 5))
+        return STEADKEY_CTAP_STATUS_UNEXPECTED_TYPE;
+    if (hmac_input.data && !touch) return STEADKEY_CTAP_STATUS_UNSUPPORTED_OPTION;
     cbor_item auth = cbor_key(args, 6);
     *out = (ctap_wire_assertion_request){
         .rp = rp, .hash = hash, .allow = allow, .hmac_input = hmac_input,
         .auth = auth, .protocol = cbor_key(args, 7),
         .touch = touch, .uv = cbor_flag(options, "uv"),
-        .get_cred_blob = get_cred_blob, .want_large_blob_key = want_large_blob_key,
+        .get_cred_blob = blob.value == 21, .want_large_blob_key = large_blob.data != NULL,
     };
     return STEADKEY_CTAP_STATUS_OK;
-}
-
-bool ctap_wire_assertion_extension_valid(const ctap_wire_assertion_request *request, size_t max)
-{
-    const cbor_item item = request->hmac_input;
-    return !item.data || (request->touch && item.type == 5 && item.encoded_length <= max);
 }
 
 void ctap_wire_write_assertion_response(cbor_writer *writer, const ctap_wire_assertion_response *response)
@@ -518,17 +525,13 @@ uint8_t ctap_wire_decode_hmac_secret(cbor_item input, ctap_wire_hmac_secret_requ
 {
     const cbor_item peer = cbor_key(input, 1), encrypted = cbor_key(input, 2), proof = cbor_key(input, 3);
     const cbor_item version = cbor_key(input, 4);
-    if (input.type != 5 || peer.type != 5 ||
-        (version.data && !cbor_int_is(version, 1) && !cbor_int_is(version, 2))) return STEADKEY_CTAP_STATUS_INVALID_PARAMETER;
+    if (input.type != 5) return STEADKEY_CTAP_STATUS_UNEXPECTED_TYPE;
+    if (peer.type != 5 || encrypted.type != 2 || proof.type != 2 || (version.data && version.type != 0))
+        return STEADKEY_CTAP_STATUS_UNEXPECTED_TYPE;
+    if (version.data && version.value != 1 && version.value != 2) return STEADKEY_CTAP_STATUS_INVALID_PARAMETER;
     const uint8_t protocol = version.data ? (uint8_t)version.value : 1;
-    const size_t iv = protocol == 2 ? 16 : 0;
-    if (!cbor_bytes_of(proof, protocol == 2 ? 32 : 16)) return STEADKEY_CTAP_STATUS_PIN_AUTH_INVALID;
-    size_t salts;
-    if (cbor_bytes_of(encrypted, 32 + iv)) salts = 32;
-    else if (cbor_bytes_of(encrypted, 64 + iv)) salts = 64;
-    else return STEADKEY_CTAP_STATUS_INVALID_LENGTH;
     *out = (ctap_wire_hmac_secret_request){.peer = peer, .encrypted = encrypted, .proof = proof,
-        .protocol = protocol, .salt_length = salts};
+        .protocol = protocol};
     return STEADKEY_CTAP_STATUS_OK;
 }
 

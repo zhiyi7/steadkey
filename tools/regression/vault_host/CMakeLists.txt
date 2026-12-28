@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(steadkey_vault_host C)
+include(../../../firmware/cmake/firmware-version.cmake)
+steadkey_configure_ctap_version("../../../firmware/main/protocol/ctap_wire.c")
 
 add_executable(steadkey_oath_native_host oath_native_test.c
     ../../../firmware/main/protocol/ccid_dispatch.c ../../../firmware/main/protocol/ccid_apdu.c

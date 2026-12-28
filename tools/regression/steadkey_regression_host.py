@@ -1,6 +1,7 @@
 """Container-side native regression implementations."""
 import argparse
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -209,16 +210,41 @@ def card_vectors():
     return piv, pgp
 
 
-def inside_host(rp2350_oath=False):
+def version_probes(build):
+    # Reconfigure the same tree to catch stale definitions on version changes.
+    directory = build / "info"
+    configure = ["cmake", "-G", "Ninja", "-S", str(ROOT / "tools/regression/vault_host/ctap_info"),
+                 "-B", str(directory)]
+    for label in ("0.0.0", "0.1023.1023", "1.0.0", "1.0.1", "dev", "1.0.2-rc.1",
+                  "v1.2.3", "01.2.3", "1.2.3+local", "1023.1023.1023"):
+        run([*configure, f"-DSTEADKEY_FIRMWARE_VERSION={label}"])
+        run(["cmake", "--build", str(directory)])
+        print("CTAP version", label, run([str(directory / "ctap_info")]), flush=True)
+    for invalid in ("1024.0.0", "1.1024.0", "1.2.1024", "99999999999999999999.0.0"):
+        result = subprocess.run([*configure, f"-DSTEADKEY_FIRMWARE_VERSION={invalid}"],
+                                capture_output=True, text=True, timeout=30)
+        if result.returncode == 0 or "10 bits" not in result.stderr:
+            raise AssertionError(f"Expected CTAP version range error for {invalid}: {result.stderr}")
+
+
+def inside_host(rp2350_oath=False, wire=False, wire_only=False):
     source = Path(os.environ["IDF_PATH"]) / "components/mbedtls/mbedtls/tf-psa-crypto"
     with tempfile.TemporaryDirectory(prefix="steadkey-native-build-") as temporary:
         build = Path(temporary)
         print(run([sys.executable, str(ROOT / "tools/regression/private_protocol_vector_test.py")]), flush=True)
         run(["cmake", "-G", "Ninja", "-S", str(ROOT / "tools/regression/vault_host"), "-B", str(build),
-             f"-DTF_PSA_CRYPTO_SOURCE={source}",
+             f"-DTF_PSA_CRYPTO_SOURCE={source}", "-DSTEADKEY_FIRMWARE_VERSION=1.2.3",
              *(["-DSTEADKEY_OATH_NATIVE_ONLY=ON"] if rp2350_oath else [])], timeout=90)
         target = ["--target", "steadkey_oath_native_host"] if rp2350_oath else []
+        if wire_only:
+            target = ["--target", "steadkey_ctap_ppuat_host"]
         run(["cmake", "--build", str(build), "--parallel", "6", *target], timeout=240)
+        if wire or wire_only:
+            version_probes(build)
+            with tempfile.TemporaryDirectory(prefix="steadkey-wire-") as fixture:
+                subprocess.run([build / "steadkey_ctap_ppuat_host", "ctap-wire"], cwd=fixture, check=True)
+            if wire_only:
+                return
         if rp2350_oath:
             print(run([str(build / "steadkey_oath_native_host")]), flush=True)
             return
@@ -267,4 +293,6 @@ def inside_host(rp2350_oath=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rp2350-oath", action="store_true")
-    inside_host(parser.parse_args().rp2350_oath)
+    parser.add_argument("--wire", action="store_true")
+    parser.add_argument("--wire-only", action="store_true")
+    inside_host(**vars(parser.parse_args()))

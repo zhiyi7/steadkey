@@ -1502,6 +1502,33 @@ async def discover_existing_peer(name, peer_id=None, service=MAIN_UUIDS["service
     return candidates[0]
 
 
+async def check_fido_extensions(buttons, name, peer, pin):
+    """Use python-fido2 with the existing bonded BLE transport and touch handler."""
+    from ctap_extensions import device_cases
+    from fido2.ctap2 import Ctap2
+    from fido2.hid import CAPABILITY, CTAPHID
+    from steadkey_usb_fido_regression import STEADKEY_AAGUID
+
+    loop = asyncio.get_running_loop()
+    device = await discover_existing_peer(name, peer, FIDO_SERVICE)
+    async with BleakClient(device, timeout=10) as client:
+        board = Board(client, buttons)
+        await board.connect_fido()
+        info = await board.get_info("fido", cached=False)
+        verify(info[3] == STEADKEY_AAGUID, "Unexpected test fixture AAGUID")
+
+        class BleDevice:
+            capabilities = CAPABILITY.CBOR
+
+            def call(self, command, data, event, on_keepalive):
+                verify(command == CTAPHID.CBOR, "Expected a CBOR command")
+                exchange = asyncio.wait_for(board.exchange_fido(data), timeout=40)
+                return asyncio.run_coroutine_threadsafe(exchange, loop).result()
+
+        await asyncio.to_thread(lambda: device_cases(Ctap2(BleDevice()), pin, False))
+        print("PASS bonded BLE CTAP extensions, cached PIN and preflight", flush=True)
+
+
 async def check_paired_standard_fido(board, pin):
     rp = f"steadkey-{os.urandom(8).hex()}.example"
     user = os.urandom(16)
@@ -1742,8 +1769,8 @@ def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--full", action="store_true",
                         help="expand the inventory within the explicitly requested erase-data fixture")
-    parser.add_argument("--only", choices=("erase-data",),
-                        help="explicit legacy isolated sequence (includes clearing user data)")
+    parser.add_argument("--only", choices=("erase-data", "fido-extensions"),
+                        help="isolated wipe sequence or bonded FIDO extension checks with PIN cache enabled")
     parser.add_argument("--all", action="store_true",
                         help="read-only existing-link checks; never runs the erase-data fixture")
     parser.add_argument("--port", help="explicit CH340 fixture serial port for BOOT and RST control")
@@ -1778,6 +1805,9 @@ def validate_arguments(parser, arguments):
         parser.error("live BLE tests require --peer and exactly one of --port or --manual")
     if arguments.all and (arguments.only or not arguments.existing_link):
         parser.error("--all requires --existing-link and excludes --only")
+    if arguments.only == "fido-extensions" and (not arguments.existing_link or arguments.check_fido or
+            arguments.check_management or arguments.check_pin_entry or arguments.check_link_idle):
+        parser.error("--only fido-extensions requires --existing-link and runs alone")
     if arguments.only == "erase-data" and (arguments.existing_link or not arguments.allow_new_pairing):
         parser.error("--only erase-data requires --allow-new-pairing on a disposable fixture")
     if arguments.allow_new_pairing and arguments.only != "erase-data":
@@ -1801,7 +1831,7 @@ if __name__ == "__main__":
         raise SystemExit(0)
     validate_arguments(parser, arguments)
     authorized_pin = None
-    if arguments.check_fido or arguments.check_management:
+    if arguments.check_fido or arguments.check_management or arguments.only == "fido-extensions":
         authorized_pin = getpass.getpass("Authorized SteadKey PIN: ").encode()
         if not 4 <= len(authorized_pin) <= 63:
             parser.error("expected a 4 to 63 byte PIN")
@@ -1809,7 +1839,9 @@ if __name__ == "__main__":
     management_pin = authorized_pin if arguments.check_management else None
     buttons = create_buttons(arguments.port, quiet=arguments.quiet, manual=arguments.manual)
     try:
-        if arguments.existing_link:
+        if arguments.only == "fido-extensions":
+            asyncio.run(check_fido_extensions(buttons, arguments.existing_link, arguments.peer, authorized_pin.decode()))
+        elif arguments.existing_link:
             idle_seconds = arguments.check_link_idle or 0
             timeout = (240 if (fido_pin or management_pin) else 75) + idle_seconds
             if arguments.manual:

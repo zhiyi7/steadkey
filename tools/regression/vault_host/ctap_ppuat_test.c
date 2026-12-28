@@ -446,7 +446,7 @@ static uint8_t assert_with_key(const ctap_ui *ui, const char *pin, const char *r
     }
     if (get_cred_blob) {
         cbor_int(&w, 4); cbor_head(&w, 5, 1);
-        cbor_text(&w, "getCredBlob"); cbor_bool(&w, true);
+        cbor_text(&w, "credBlob"); cbor_bool(&w, true);
     }
     cbor_int(&w, 6); cbor_bytes(&w, mac, 32);
     cbor_int(&w, 7); cbor_int(&w, 2);
@@ -532,7 +532,8 @@ static void malformed_extension(const ctap_ui *ui, const uint8_t id[RESIDENT_ID_
     cbor_int(&w, 7); cbor_int(&w, 2);
     const unsigned before = touch_requests;
     assert(!w.bad && steadkey_fido_cbor_request(req, w.length + 1, rsp, ui) == 1);
-    assert(rsp[0] == 0x02 && touch_requests == before);
+    /* CTAP 2.3 §8: the empty hmac-secret structure lacks required members. */
+    assert(rsp[0] == 0x11 && touch_requests == before);
     passkey_item_data row;
     assert(fido_find(id, RESIDENT_ID_BYTES, NULL, true, &row) == STEADKEY_OK);
     mbedtls_platform_zeroize(&row, sizeof(row));
@@ -1802,16 +1803,68 @@ static void run_ctap_ppuat_post_reset_test(void)
 }
 
 
+/* Known synthetic P-256 scalars for an external HMAC oracle. This is local
+   fixture setup, never a CTAP command or a firmware entropy override. */
+static void restore_wire_vectors(void)
+{
+    for (uint8_t scalar = 1; scalar <= 2; ++scalar) {
+        passkey_credential_id id;
+        memset(id.bytes, scalar == 1 ? 'a' : 'b', sizeof(id.bytes));
+        memcpy(id.bytes, "ea0ea4", 6); /* SHA-256("vector.invalid") prefix */
+        const passkey_item_data row = {
+            .algorithm = PASSKEY_ES256, .key_material = {[31] = scalar},
+            .rp_id = "vector.invalid", .rp_id_length = sizeof("vector.invalid") - 1,
+            .user_id = {scalar}, .user_id_length = 1,
+            .backup_eligible = true, .backed_up = true,
+            .has_large_blob_key = scalar == 1, .has_hmac_secret = scalar == 1,
+        };
+        assert(fido_create_resident(&id, &row) == STEADKEY_OK);
+    }
+}
+
+/* The external client supplies the entire CTAP message, including ClientPIN,
+   and receives the original response. */
+static void wire_fixture(void)
+{
+    ctap_new_session();
+    ctap_pin_cache caches[3] = {{.generation = 1}, {.generation = 2}, {.generation = 3}};
+    const uint8_t peer[CTAP_PEER_ID_SIZE] = {1};
+    ctap_ui routes[] = {usb_ui(caches), ble_ui(caches + 1), ble_ui(caches + 2)};
+    routes[2].standard_fido = false;
+    routes[2].mac_peer_id = peer;
+    uint8_t req[CTAP_LIMIT], rsp[CTAP_LIMIT], header[3];
+    puts("CTAP ready");
+    fflush(stdout);
+    while (fread(header, 1, 3, stdin) == 3) {
+        const size_t length = header[1] * 256u + header[2];
+        if (header[0] == 0xff && !length) {
+            restore_wire_vectors();
+            continue;
+        }
+        assert(header[0] < 3 && length && length <= sizeof(req));
+        assert(fread(req, 1, length, stdin) == length);
+        const size_t n = steadkey_fido_cbor_request(req, length, rsp, &routes[header[0]]);
+        putchar((int)(n >> 8));
+        putchar((int)(n & 255));
+        assert(fwrite(rsp, 1, n, stdout) == n);
+        fflush(stdout);
+    }
+    assert(feof(stdin));
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 2 || (strcmp(argv[1], "ctap-ppuat") && strcmp(argv[1], "ctap-ppuat-post-reset"))) {
-        fprintf(stderr, "usage: %s ctap-ppuat|ctap-ppuat-post-reset\n", argv[0]);
+    if (argc != 2 || (strcmp(argv[1], "ctap-ppuat") && strcmp(argv[1], "ctap-ppuat-post-reset") &&
+                      strcmp(argv[1], "ctap-wire"))) {
+        fprintf(stderr, "usage: %s ctap-ppuat|ctap-ppuat-post-reset|ctap-wire\n", argv[0]);
         return 2;
     }
     assert(steadkey_crypto_init() == STEADKEY_OK);
     assert(steadkey_runtime_initialize() == STEADKEY_OK);
     steadkey_load_settings();
-    if (!strcmp(argv[1], "ctap-ppuat")) {
+    if (!strcmp(argv[1], "ctap-wire")) {
+        wire_fixture();
+    } else if (!strcmp(argv[1], "ctap-ppuat")) {
         test_curve25519_vectors();
         test_curve25519_adapter();
         test_attestation();

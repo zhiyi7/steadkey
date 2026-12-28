@@ -9,6 +9,25 @@ import steadkey_usb_fido_regression as fido
 
 
 class UsbFidoDriverTest(unittest.TestCase):
+    def test_extension_suite_is_explicit_and_checks_version_before_writes(self):
+        desc = SimpleNamespace(vid=0x1209, pid=1, product_name="SteadKey", serial_number="42", path="dev")
+        identity = SimpleNamespace(vid=0x1209, product_pairs={(1, "SteadKey")})
+        ctap = Mock()
+        ctap.info.aaguid = fido.STEADKEY_AAGUID
+        with (patch("sys.argv", ["prog", "--serial", "42", "--pin", "1111", "--extensions-touch",
+                                 "--expect-firmware-version", "1.2.3"]),
+              patch("steadkey_shared.usb_identity.load_usb_identity", return_value=identity),
+              patch.object(fido, "list_descriptors", return_value=[desc]),
+              patch.object(fido, "open_device"), patch.object(fido, "Ctap2", return_value=ctap),
+              patch.object(fido, "check_info"), patch.object(fido, "device_cases") as cases):
+            ctap.send_cbor.return_value = {14: 0x00050800}
+            with self.assertRaises(AssertionError):
+                fido.main()
+            cases.assert_not_called()
+            ctap.send_cbor.return_value = {14: 0x40100803}
+            fido.main()
+            cases.assert_called_once_with(ctap, "1111", True, fido.touch_prompt, None)
+
     def test_transport_accepts_both_boolean_policies_only(self):
         device = SimpleNamespace(ping=lambda payload: payload)
         options = {"credMgmt": True, "perCredMgmtRO": True}

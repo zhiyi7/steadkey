@@ -127,6 +127,7 @@ set_target_properties(steadkey_rp2350_zero PROPERTIES PICOTOOL_EXTRA_UF2_ARGS
     "--abs-block;0x100fff00")
 pico_set_program_name(steadkey_rp2350_zero "steadkey-rp2350-zero-${STEADKEY_FLASH_MIB}m")
 include("../../cmake/firmware-version.cmake")
+steadkey_configure_ctap_version("${main}/protocol/ctap_wire.c")
 pico_set_program_version(steadkey_rp2350_zero "${STEADKEY_FIRMWARE_VERSION}")
 pico_add_extra_outputs(steadkey_rp2350_zero)
 

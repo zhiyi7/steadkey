@@ -177,9 +177,14 @@ static fido_config_data fido_config_current(void)
     return cfg;
 }
 
+static ctap_extension_set supported_extensions(const ctap_ui *ui)
+{
+    if (ui->usb_fido) return CTAP_EXT_USB;
+    return ui->standard_fido ? CTAP_EXT_BLE : CTAP_EXT_NONE;
+}
+
 static uint8_t get_info(cbor_writer *writer, const ctap_ui *ui)
 {
-    bool standard_fido = ui->standard_fido;
     const bool pin_set = pin_vault_is_configured();
     bool button_only = steadkey_fido_button_only(ui);
     fido_config_data cfg;
@@ -200,7 +205,7 @@ static uint8_t get_info(cbor_writer *writer, const ctap_ui *ui)
     uint32_t resident, remaining = 0;
     if (ui->usb_fido && fido_inventory(&resident, &remaining) != STEADKEY_OK) remaining = 0;
     const ctap_wire_info info = {
-        .standard_fido = standard_fido, .usb = ui->usb_fido, .button_only = button_only,
+        .extensions = supported_extensions(ui), .button_only = button_only,
         .pin_set = pin_set, .force_pin_change = cfg.force_pin_change,
         .force_always_uv = cfg.force_always_uv,
 #ifdef STEADKEY_USB_U2F
@@ -293,23 +298,40 @@ static uint8_t credential_backup_flags(const assertion_row *entry)
            (entry->data.backed_up ? BACKUP_STATE : 0);
 }
 
+// CTAP §§12.7–8: authenticate saltEnc before validating its decrypted size.
+static uint8_t open_hmac_salts(const ctap_wire_hmac_secret_request *request,
+    uint8_t secret[64], uint8_t salts[64], size_t *length)
+{
+    const uint8_t protocol = request->protocol;
+    const cbor_item encrypted = request->encrypted;
+    if (steadkey_fido_agreement_secret(request->peer, protocol, secret) ||
+        !steadkey_fido_verify_pin_proof(protocol, secret, encrypted.data, encrypted.length, request->proof))
+        return STEADKEY_CTAP_STATUS_PIN_AUTH_INVALID;
+    if (encrypted.length == steadkey_ctap_pin_encrypted_length(protocol, 32)) *length = 32;
+    else if (encrypted.length == steadkey_ctap_pin_encrypted_length(protocol, 64)) *length = 64;
+    else return STEADKEY_CTAP_STATUS_INVALID_PARAMETER;
+    if (steadkey_ctap_pin_cipher(protocol, false, secret, encrypted.data, salts, *length))
+        return STEADKEY_CTAP_STATUS_INVALID_PARAMETER;
+    return STEADKEY_CTAP_STATUS_OK;
+}
+
 static uint8_t make_credential(cbor_item args, cbor_writer *writer, const ctap_ui *ui)
 {
     if (steadkey_runtime_read_only()) return STEADKEY_CTAP_STATUS_NOT_ALLOWED;
     ctap_wire_make_request request;
-    const uint8_t decoded = ctap_wire_decode_make_credential(args, PASSKEY_RP_ID_MAX,
-                                                             PASSKEY_CRED_BLOB_MAX, &request);
+    const uint8_t decoded = ctap_wire_decode_make_credential(args, supported_extensions(ui),
+        PASSKEY_RP_ID_MAX, PASSKEY_CRED_BLOB_MAX, &request);
     if (decoded != STEADKEY_CTAP_STATUS_OK) return decoded;
     const cbor_item hash = request.hash, rp = request.rp, user = request.user, name = request.name;
     const cbor_item protection = request.protection, cred_blob = request.cred_blob;
-    const bool rk_enabled = request.resident, hmac_enabled = request.hmac_secret;
+    const bool rk_enabled = request.resident;
     const bool large_blob_enabled = request.large_blob_key, cred_blob_ok = request.cred_blob_ok;
     assertion_row entry = {0};
     uint8_t rp_hash[32], lb_key[32];
     if (steadkey_sha256(rp.data, rp.length, rp_hash)) return STEADKEY_CTAP_STATUS_OTHER;
     ctap_wire_hmac_secret_request hmac_mc = {0};
     uint8_t mc_secret[64] = {0}, mc_salts[64] = {0}, mc_outputs[64] = {0}, mc_response[80] = {0};
-    size_t mc_response_length = 0;
+    size_t mc_response_length = 0, salt_length = 0;
     const bool has_hmac_mc = request.hmac_mc.data != NULL;
     if (has_hmac_mc) {
         const uint8_t ext_status = ctap_wire_decode_hmac_secret(request.hmac_mc, &hmac_mc);
@@ -318,19 +340,8 @@ static uint8_t make_credential(cbor_item args, cbor_writer *writer, const ctap_u
     uint8_t status = steadkey_fido_authorize(request.auth, request.protocol, hash, rp_hash, PERMISSION_MC, ui);
     if (status != STEADKEY_CTAP_STATUS_OK) return status;
     if (has_hmac_mc) {
-        const bool ok = !steadkey_fido_agreement_secret(hmac_mc.peer, hmac_mc.protocol, mc_secret) &&
-            steadkey_fido_verify_pin_proof(hmac_mc.protocol, mc_secret, hmac_mc.encrypted.data,
-                                          hmac_mc.encrypted.length, hmac_mc.proof);
-        if (!ok) {
-            mbedtls_platform_zeroize(mc_secret, sizeof(mc_secret));
-            return STEADKEY_CTAP_STATUS_PIN_AUTH_INVALID;
-        }
-        if (steadkey_ctap_pin_cipher(hmac_mc.protocol, false, mc_secret, hmac_mc.encrypted.data,
-                                    mc_salts, hmac_mc.salt_length)) {
-            mbedtls_platform_zeroize(mc_secret, sizeof(mc_secret));
-            mbedtls_platform_zeroize(mc_salts, sizeof(mc_salts));
-            return STEADKEY_CTAP_STATUS_OTHER;
-        }
+        status = open_hmac_salts(&hmac_mc, mc_secret, mc_salts, &salt_length);
+        if (status != STEADKEY_CTAP_STATUS_OK) goto mc_cleanup;
     }
     steadkey_result found = find_credential(ui, request.exclude, rp_hash, true, &entry, NULL, NULL);
     mbedtls_platform_zeroize(&entry, sizeof(entry));
@@ -356,7 +367,10 @@ static uint8_t make_credential(cbor_item args, cbor_writer *writer, const ctap_u
     /* This adapter translates normalized wire fields, while generation and
        persistence are shared for the USB and BLE CTAP entry points. */
     passkey_item_data attributes = {.algorithm = (passkey_algorithm)request.algorithm, .rp_id_length = rp.length,
-        .backup_eligible = true, .backed_up = true, .has_hmac_secret = hmac_enabled,
+        .backup_eligible = true, .backed_up = true,
+        // §12.7 recommends associating both CredRandom values even without MC input.
+        // Only an explicit request gets a registration extension output.
+        .has_hmac_secret = supported_extensions(ui) != CTAP_EXT_NONE,
         .has_large_blob_key = large_blob_enabled,
         .uv_policy = protection.data ? (passkey_uv_policy)(protection.value - 1) : PASSKEY_UV_OPTIONAL};
     memcpy(attributes.rp_id, rp.data, rp.length);
@@ -382,7 +396,7 @@ static uint8_t make_credential(cbor_item args, cbor_writer *writer, const ctap_u
     size_t id_length = 0;
     const steadkey_result saved = fido_register_with_hmac(&attributes, rp_hash, rk_enabled, cred_id,
         &id_length, &generated_key, large_blob_enabled ? lb_key : NULL,
-        has_hmac_mc ? mc_salts : NULL, has_hmac_mc ? hmac_mc.salt_length : 0,
+        has_hmac_mc ? mc_salts : NULL, salt_length,
         has_hmac_mc ? mc_outputs : NULL);
     mbedtls_platform_zeroize(&attributes, sizeof(attributes));
     if (saved != STEADKEY_OK) {
@@ -391,11 +405,11 @@ static uint8_t make_credential(cbor_item args, cbor_writer *writer, const ctap_u
     }
     if (has_hmac_mc) {
         if (steadkey_ctap_pin_cipher(hmac_mc.protocol, true, mc_secret, mc_outputs,
-                                    mc_response, hmac_mc.salt_length)) {
+                                    mc_response, salt_length)) {
             status = STEADKEY_CTAP_STATUS_OTHER;
             goto mc_cleanup;
         }
-        mc_response_length = steadkey_ctap_pin_encrypted_length(hmac_mc.protocol, hmac_mc.salt_length);
+        mc_response_length = steadkey_ctap_pin_encrypted_length(hmac_mc.protocol, salt_length);
     }
     uint8_t min_pin = 0;
     if (request.min_pin_requested) {
@@ -441,16 +455,13 @@ static int sign(const passkey_item_data *row, const uint8_t *message, size_t siz
 static uint8_t append_hmac_secret(const assertion_row *entry, bool verified,
                                   const ctap_wire_hmac_secret_request *request, cbor_writer *writer)
 {
-    const cbor_item peer = request->peer, encrypted = request->encrypted, auth = request->proof;
     const uint8_t protocol = request->protocol;
-    const size_t length = request->salt_length;
+    size_t length = 0;
     uint8_t secret[64], salts[64], outputs[64], response[80];
-    uint8_t status = STEADKEY_CTAP_STATUS_PIN_AUTH_INVALID;
-    if (!steadkey_fido_agreement_secret(peer, protocol, secret) &&
-        steadkey_fido_verify_pin_proof(protocol, secret, encrypted.data, encrypted.length, auth)) {
+    uint8_t status = open_hmac_salts(request, secret, salts, &length);
+    if (status == STEADKEY_CTAP_STATUS_OK && entry->data.has_hmac_secret) {
         status = STEADKEY_CTAP_STATUS_OTHER;
-        if (steadkey_ctap_pin_cipher(protocol, false, secret, encrypted.data, salts, length) ||
-            fido_hmac_secret(&entry->data, verified, salts, length, outputs) != STEADKEY_OK)
+        if (fido_hmac_secret(&entry->data, verified, salts, length, outputs) != STEADKEY_OK)
             goto cleanup;
         if (steadkey_ctap_pin_cipher(protocol, true, secret, outputs, response, length)) goto cleanup;
         ctap_wire_write_hmac_secret(writer, response, steadkey_ctap_pin_encrypted_length(protocol, length));
@@ -478,19 +489,19 @@ static uint8_t write_assertion(assertion_row *entry, const uint8_t *cred_id, siz
     size_t signature_length = 0;
     cbor_writer data = {.data = message, .capacity = sizeof(message) - 32, .length = 37};
     bool hmac_enabled = hmac_input && entry->data.has_hmac_secret;
-    bool emit_cred_blob = get_cred_blob && entry->data.cred_blob_length > 0;
-    bool emit_lb_key = want_large_blob_key && (entry->data.has_large_blob_key) && (flags & 0x04);
-    size_t ext_count = (emit_cred_blob ? 1 : 0) + (hmac_enabled ? 1 : 0);
+    bool emit_lb_key = want_large_blob_key && entry->data.has_large_blob_key;
+    size_t ext_count = get_cred_blob + hmac_enabled;
     if (status == STEADKEY_CTAP_STATUS_OK) {
         if (ext_count) {
             cbor_head(&data, 5, ext_count);
-            if (emit_cred_blob) {
+            // CTAP 2.3 §12.2 requires an empty byte string even when no blob was stored.
+            if (get_cred_blob) {
                 cbor_text(&data, "credBlob");
                 cbor_bytes(&data, entry->data.cred_blob, entry->data.cred_blob_length);
             }
-            if (hmac_enabled) status = append_hmac_secret(entry, flags & 0x04, hmac_input, &data);
-            if (data.bad) status = STEADKEY_CTAP_STATUS_OTHER;
         }
+        if (hmac_input) status = append_hmac_secret(entry, flags & 0x04, hmac_input, &data);
+        if (data.bad) status = STEADKEY_CTAP_STATUS_OTHER;
     }
     if (status == STEADKEY_CTAP_STATUS_OK && emit_lb_key) {
         if (fido_large_blob_key(&entry->data, lb_key) != STEADKEY_OK) status = STEADKEY_CTAP_STATUS_OTHER;
@@ -567,14 +578,15 @@ static uint8_t probe_assertion(const ctap_ui *ui, cbor_item allow, const uint8_t
 static uint8_t get_assertion(cbor_item args, cbor_writer *writer, const ctap_ui *ui)
 {
     ctap_wire_assertion_request request;
-    const uint8_t decoded = ctap_wire_decode_get_assertion(args, PASSKEY_RP_ID_MAX, &request);
+    const uint8_t decoded = ctap_wire_decode_get_assertion(args, supported_extensions(ui),
+        PASSKEY_RP_ID_MAX, &request);
     if (decoded != STEADKEY_CTAP_STATUS_OK) return decoded;
     const cbor_item rp = request.rp, hash = request.hash, allow = request.allow, auth = request.auth;
     const cbor_item hmac_input = request.hmac_input, protocol = request.protocol;
     const bool touch = request.touch, get_cred_blob = request.get_cred_blob, want_large_blob_key = request.want_large_blob_key;
     uint8_t rp_hash[32];
     if (steadkey_sha256(rp.data, rp.length, rp_hash)) return STEADKEY_CTAP_STATUS_OTHER;
-    if (!ctap_wire_assertion_extension_valid(&request, sizeof(assertions.hmac_input))) return STEADKEY_CTAP_STATUS_INVALID_OPTION;
+    if (hmac_input.encoded_length > sizeof(assertions.hmac_input)) return STEADKEY_CTAP_STATUS_INVALID_LENGTH;
     if (request.uv) return STEADKEY_CTAP_STATUS_UNSUPPORTED_OPTION;
     ctap_wire_hmac_secret_request hmac;
     if (hmac_input.data) {

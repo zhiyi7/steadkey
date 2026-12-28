@@ -47,8 +47,10 @@ typedef struct {
 uint8_t ctap_wire_decode_mac_catalog(cbor_item args, size_t rp_max, uint16_t capacity,
                                     ctap_wire_mac_catalog_request *out);
 
+typedef enum { CTAP_EXT_NONE, CTAP_EXT_BLE, CTAP_EXT_USB } ctap_extension_set;
 typedef struct {
-    bool standard_fido, usb, button_only, pin_set, force_pin_change, force_always_uv, u2f_enabled;
+    ctap_extension_set extensions;
+    bool button_only, pin_set, force_pin_change, force_always_uv, u2f_enabled;
     uint8_t min_pin_length;
     size_t large_blob_max, credential_blob_max, credentials_remaining;
     const uint8_t *enc_identifier, *enc_cred_store_state; /* paired optional 32-byte fields */
@@ -60,7 +62,8 @@ typedef struct {
     int algorithm;
     bool resident, hmac_secret, large_blob_key, cred_blob_ok, min_pin_requested;
 } ctap_wire_make_request;
-uint8_t ctap_wire_decode_make_credential(cbor_item args, size_t rp_max, size_t blob_max, ctap_wire_make_request *out);
+uint8_t ctap_wire_decode_make_credential(cbor_item args, ctap_extension_set supported,
+    size_t rp_max, size_t blob_max, ctap_wire_make_request *out);
 void ctap_wire_write_make_response(cbor_writer *writer, const ctap_wire_make_request *request,
     const uint8_t rp_hash[32], uint8_t backup_flags, const uint8_t *id, size_t id_length,
     const uint8_t *public_key, uint8_t min_pin, const uint8_t *large_blob_key,
@@ -70,8 +73,8 @@ typedef struct {
     cbor_item rp, hash, allow, hmac_input, auth, protocol;
     bool touch, uv, get_cred_blob, want_large_blob_key;
 } ctap_wire_assertion_request;
-uint8_t ctap_wire_decode_get_assertion(cbor_item args, size_t rp_max, ctap_wire_assertion_request *out);
-bool ctap_wire_assertion_extension_valid(const ctap_wire_assertion_request *request, size_t max);
+uint8_t ctap_wire_decode_get_assertion(cbor_item args, ctap_extension_set supported,
+    size_t rp_max, ctap_wire_assertion_request *out);
 
 typedef struct {
     const uint8_t *id, *auth_data, *signature, *user, *name, *large_blob_key;
@@ -105,6 +108,6 @@ bool ctap_wire_blob_start_length(cbor_item item, size_t maximum);
 void ctap_wire_write_blob_chunk(cbor_writer *writer, const uint8_t *bytes, size_t length);
 
 
-typedef struct { cbor_item peer, encrypted, proof; uint8_t protocol; size_t salt_length; } ctap_wire_hmac_secret_request;
+typedef struct { cbor_item peer, encrypted, proof; uint8_t protocol; } ctap_wire_hmac_secret_request;
 uint8_t ctap_wire_decode_hmac_secret(cbor_item input, ctap_wire_hmac_secret_request *out);
 void ctap_wire_write_hmac_secret(cbor_writer *writer, const uint8_t *encrypted, size_t length);

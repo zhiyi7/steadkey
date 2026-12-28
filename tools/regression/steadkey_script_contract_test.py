@@ -25,7 +25,11 @@ class LiveSafetyCliTests(unittest.TestCase):
         parser = ble.build_parser()
         target = ["--peer", "test", "--manual"]
         ble.validate_arguments(parser, parser.parse_args([*target, "--all", "--existing-link", "SteadKey"]))
+        extensions = [*target, "--only", "fido-extensions"]
+        ble.validate_arguments(parser, parser.parse_args([*extensions, "--existing-link", "SteadKey"]))
         for args in ([], ["--all", "--existing-link", "SteadKey"],
+                     extensions, [*extensions, "--allow-new-pairing"],
+                     [*extensions, "--existing-link", "SteadKey", "--all"],
                      [*target, "--allow-new-pairing"], [*target, "--all", "--allow-new-pairing"],
                      [*target, "--all", "--only", "erase-data", "--existing-link", "SteadKey"]):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
