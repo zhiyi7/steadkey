@@ -110,10 +110,13 @@ bool steadkey_fido_button_only(const ctap_ui *ui)
 }
 
 
-steadkey_fido_pin_source steadkey_fido_assertion_pin_source(cbor_item auth, cbor_item allow,
-                                                        bool touch, bool uv, const ctap_ui *ui)
+steadkey_fido_pin_source steadkey_fido_assertion_pin_source(const ctap_wire_assertion_request *request,
+    const ctap_ui *ui)
 {
-    if (!auth.data && touch && !uv && allow.data && allow.value && steadkey_fido_button_only(ui))
+    // A presence-only assertion selects a different secret from the WebAuthn PRF.
+    if (request->hmac_input.data) return ASSERTION_PROTOCOL_PROOF;
+    if (!request->auth.data && request->touch && !request->uv && request->allow.data &&
+        request->allow.value && steadkey_fido_button_only(ui))
         return ASSERTION_SAME_LINK_CACHE;
     return ASSERTION_PROTOCOL_PROOF;
 }

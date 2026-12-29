@@ -599,7 +599,7 @@ static uint8_t get_assertion(cbor_item args, cbor_writer *writer, const ctap_ui 
     }
     // Only a PIN-verified FIDO connection can authorize a presence-only
     // assertion, and only for an explicit credential ID supplied by the RP.
-    steadkey_fido_pin_source pin_source = steadkey_fido_assertion_pin_source(auth, allow, touch, request.uv, ui);
+    const steadkey_fido_pin_source pin_source = steadkey_fido_assertion_pin_source(&request, ui);
     bool button_only = pin_source == ASSERTION_SAME_LINK_CACHE;
     uint8_t status = steadkey_fido_authorize_assertion(pin_source, auth, protocol, hash, rp_hash, ui);
     if (status != STEADKEY_CTAP_STATUS_OK) return status;

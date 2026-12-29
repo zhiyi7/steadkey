@@ -35,7 +35,7 @@ if (ROOT / "mac").is_dir():
     DRIVERS.update({"mac-browser": "steadkey_mac_browser_regression.py",
                     "password-fixture": "steadkey_password_fill_fixture.py"})
 REGRESSION = Path("tools/regression")
-ORDER = (*DEFAULT, *LOCAL_EXTRA, *DRIVERS)
+ORDER = (*DEFAULT, *LOCAL_EXTRA, "bitwarden", *DRIVERS)
 PYTHON_DEPS = ("bleak>=1,<3", "cbor2>=5,<7", "cryptography>=44,<49", "pyserial>=3.5,<4", "fido2>=2,<3", "esptool==5.7.0")
 
 
@@ -50,7 +50,7 @@ def run(*argv, timeout=600, log=None, live=False):
 def run_group(group, extra):
     # Physical/client drivers need to display prompts and live device instructions.
     log = ROOT / "firmware/build" / f"regression-{group}-failure.log"
-    execute = partial(run, log=log, live=group in DRIVERS)
+    execute = partial(run, log=log, live=group in DRIVERS or group == "bitwarden")
     if group in DRIVERS:
         file = ROOT / REGRESSION / DRIVERS[group]
         # uv handles the dependency declarations in the physical case drivers.
@@ -58,6 +58,9 @@ def run_group(group, extra):
             execute("uv", "run", "--script", str(file), *extra, timeout=None)
         else:
             execute(sys.executable, str(file), *extra, timeout=None)
+    elif group == "bitwarden":
+        execute("uv", "run", "--with", "fido2>=2,<3", "python", "-B",
+                "tools/regression/bitwarden/run.py", timeout=None)
     elif group == "boundaries":
         execute(sys.executable, "tools/regression/check_steadkey_firmware_boundaries.py")
     elif group == "bindings":

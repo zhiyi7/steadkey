@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tarfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -17,6 +18,26 @@ from steadkey_shared import steadkey_rp2350_zero as rp, usb_startup, steadkey_wo
 
 
 class OutputTests(unittest.TestCase):
+    def test_bitwarden_source_archive_excludes_local_state(self):
+        from bitwarden import run as bw
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            (root / "fixture.c").write_bytes(b"source")
+            (root / ".env").write_bytes(b"private")
+            (root / "link.c").symlink_to(root / ".env")
+            with patch.object(bw, "ROOT", root), patch.object(subprocess, "run") as send:
+                for path in ("link.c", "../.env", str(root / ".env")):
+                    with self.assertRaises(ValueError):
+                        bw.copy_sources("fixture", "/test", [path])
+                send.assert_not_called()
+                bw.copy_sources("fixture", "/test", ["fixture.c"])
+                data = send.call_args.kwargs["input"]
+                with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                    self.assertEqual(archive.getnames(), ["fixture.c"])
+                    item = archive.getmember("fixture.c")
+                    self.assertEqual((item.uname, item.gname, item.mtime), ("", "", 0))
+                    self.assertEqual(archive.extractfile(item).read(), b"source")
+
     def test_firmware_mounts_selected_identity_read_only(self):
         default = workflow.ROOT / "protocol/usb-identity.json"
         with tempfile.TemporaryDirectory() as tmp:
@@ -367,6 +388,10 @@ class DailyTests(unittest.TestCase):
 
 
 class RegressionTests(unittest.TestCase):
+    def test_bitwarden_is_opt_in_without_device_arguments(self):
+        self.assertNotIn("bitwarden", regression.parser_and_args([])[1])
+        self.assertEqual(regression.parser_and_args(["--only", "bitwarden"])[1], ["bitwarden"])
+
     def test_default_never_selects_a_device_driver(self):
         _, chosen, _ = regression.parser_and_args([])
         self.assertEqual(chosen, list(regression.DEFAULT))

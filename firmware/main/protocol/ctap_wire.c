@@ -248,8 +248,9 @@ uint8_t ctap_wire_decode_make_credential(cbor_item args, ctap_extension_set supp
     if (!algorithm) return STEADKEY_CTAP_STATUS_UNSUPPORTED_ALGORITHM;
     cbor_item up = cbor_field(options, "up");
     if (up.data) return STEADKEY_CTAP_STATUS_INVALID_OPTION;
-    cbor_item uv = cbor_field(options, "uv");
-    if (uv.data && cbor_flag(options, "uv")) return STEADKEY_CTAP_STATUS_UNSUPPORTED_OPTION;
+    const cbor_item rk = cbor_field(options, "rk"), uv = cbor_field(options, "uv");
+    if (!optional_bool(rk) || !optional_bool(uv)) return STEADKEY_CTAP_STATUS_UNEXPECTED_TYPE;
+    if (uv.value == 21) return STEADKEY_CTAP_STATUS_UNSUPPORTED_OPTION;
     // CTAP §§6.1, 6.2: ignore unsupported extensions before validating their values.
     if (supported == CTAP_EXT_NONE) extensions = (cbor_item){0};
     const cbor_item protection = cbor_field(extensions, "credProtect");
@@ -259,7 +260,7 @@ uint8_t ctap_wire_decode_make_credential(cbor_item args, ctap_extension_set supp
     const cbor_item cred_blob = cbor_field(usb, "credBlob");
     const cbor_item large_blob = cbor_field(usb, "largeBlobKey");
     const cbor_item min_pin = cbor_field(usb, "minPinLength");
-    const bool rk_enabled = cbor_flag(options, "rk");
+    const bool rk_enabled = rk.value == 21;
     if (large_blob.data && (!rk_enabled || large_blob.type != 7 || large_blob.value != 21))
         return STEADKEY_CTAP_STATUS_INVALID_OPTION;
     if (hmac_mc.data && !hmac_secret.data) return STEADKEY_CTAP_STATUS_MISSING_PARAMETER;

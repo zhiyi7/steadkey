@@ -306,19 +306,29 @@ class ExtensionCases:
               probe[2] == sha256(self.rp.encode()).digest() + bytes(5) and
               probe[3] == bytes.fromhex("3006020100020100"), "Preflight exposed assertion data")
         params, decrypt = salt_input(self.ctap, PinProtocolV1(), bytes(32))
-        request["hmac-secret"] = params
-        outputs = []
-        for cached in (True, False, True):
-            response, challenge = self.get(key, request, cached=cached)
-            encrypted = AuthenticatorData(response[2]).extensions["hmac-secret"]
-            expected = {"hmac-secret": encrypted}
-            if usb:
-                expected["credBlob"] = b"x"
-            self.verify(key, response, challenge, expected, mc[5] if usb else None, cached)
-            outputs.append(decrypt(encrypted))
-        check(outputs[0] == outputs[2] != outputs[1], "HMAC secret must follow the signed UV bit")
+        hmac_request = {**request, "hmac-secret": params}
+        expected = {"credBlob": b"x"} if usb else {}
+        large = mc[5] if usb else None
+        # Bypassing the cache for one request must not revoke it for ordinary assertions.
+        expect_status(0x36, self.get, key, hmac_request, cached=True)
+        self.verify(key, *self.get(key, request, cached=True), expected, large, cached=True)
+        response, challenge = self.get(key, hmac_request)
+        encrypted = AuthenticatorData(response[2]).extensions["hmac-secret"]
+        self.verify(key, response, challenge, {**expected, "hmac-secret": encrypted}, large)
+        check(len(decrypt(encrypted)) == 32, "Expected a verified HMAC output")
+        expect_status(0x36, self.get, key, {"hmac-secret": params}, cached=True)
+        self.verify(key, *self.get(key, None, cached=True), {}, cached=True)
 
     def invalid(self, usb=True):
+        # Reject malformed options before PIN or touch. CBOR 0/1 are not booleans.
+        base = {1: token_bytes(32), 2: {"id": self.rp}, 3: {"id": token_bytes(16)},
+                4: [{"type": "public-key", "alg": -7}]}
+        for name in ("rk", "uv"):
+            for value in (0, 1, "true", b"", [], {}):
+                expect_status(0x11, self.ctap.send_cbor, 1, {**base, 7: {name: value}})
+        expect_status(0x2b, self.ctap.send_cbor, 1, {**base, 7: {"uv": True}})
+        for options in ({}, {"uv": False}, {"rk": True, "uv": False}):
+            expect_status(0x36, self.ctap.send_cbor, 1, {**base, 7: options})
         # §8 recommends 0x11 for malformed structures. §12.3 overrides it
         # for largeBlobKey. §12.8 requires 0x14 for missing hmac-secret.
         # Explicit false with MC and out-of-range uint policies are local 0x02.

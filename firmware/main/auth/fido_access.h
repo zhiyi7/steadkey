@@ -14,7 +14,7 @@ bool steadkey_fido_verify_pin_proof(uint8_t protocol, const uint8_t key[32],
 int steadkey_fido_agreement_secret(cbor_item peer, uint8_t protocol, uint8_t *key);
 typedef enum { ASSERTION_PROTOCOL_PROOF, ASSERTION_SAME_LINK_CACHE } steadkey_fido_pin_source;
 bool steadkey_fido_button_only(const ctap_ui *ui);
-steadkey_fido_pin_source steadkey_fido_assertion_pin_source(cbor_item auth, cbor_item allow, bool touch,
-    bool uv, const ctap_ui *ui);
+steadkey_fido_pin_source steadkey_fido_assertion_pin_source(const ctap_wire_assertion_request *request,
+    const ctap_ui *ui);
 uint8_t steadkey_fido_authorize_assertion(steadkey_fido_pin_source source, cbor_item auth, cbor_item protocol,
     cbor_item hash, const uint8_t rp_hash[32], const ctap_ui *ui);

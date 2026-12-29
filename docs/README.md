@@ -9,6 +9,7 @@
 
 - [项目不变量](design/invariant.md)
 - [固件数据流与分层设计](design/steadkey%20layer%20design.md)，含记录、OATH 和恢复边界。
+- [FIDO 协议取舍与客户端兼容性](design/fido-compatibility.md)，含 Windows BLE 缓存、PRF 和验证优先级。
 
 ## 客户端算法兼容性
 
@@ -42,6 +43,7 @@ python3 tools/steadkey_regression.py --only usb-fido -- --serial '<测试板应�
 | --- | --- |
 | `boundaries,bindings,python,web` | 固件边界、协议绑定、Python 和 Web 回归 |
 | `host` | 主机 C 回归：包括备份恢复、换 PIN、FIDO 高级选项 |
+| `bitwarden` | [隔离的 Web Vault 回归](design/fido-compatibility.md#bitwarden-隔离回归)，显式选择。覆盖 Chromium 虚拟认证器和 SteadKey 主机 CTAP，不接板。 |
 | `rp-oath-host,rp-ccid-host,rp-security-host` | RP2350 的 OATH、CCID、安全专项；后两项需要已准备的 Pico SDK 依赖 |
 | `s3-profiles` | 临时构建并对比 4／8 MiB 生产静默版与日志版配置 |
 

@@ -137,20 +137,21 @@ class WireTests(unittest.TestCase):
         for number, suffix in ((1, b"a"), (2, b"b")):
             public = ec.derive_private_key(number, ec.SECP256R1()).public_key()
             key = SimpleNamespace(credential_id=b"ea0ea4" + suffix * 26, public_key=ES256.from_cryptography_key(public))
-            for cached, protocol in ((False, PinProtocolV2()), (True, PinProtocolV1())):
+            for protocol in (PinProtocolV2(), PinProtocolV1()):
                 params, decrypt = salt_input(cases.ctap, protocol, salts)
                 request = {"hmac-secret": params, "largeBlobKey": True, "credBlob": True}
-                response, challenge = cases.get(key, request, cached=cached)
+                expect_status(0x36, cases.get, key, request, cached=True)
+                response, challenge = cases.get(key, request)
                 expected = {"credBlob": b""}
                 if number == 1:
-                    cred_random = hmac.digest(scalar, b"SteadKey CredRandom v1" + bytes([not cached]), "sha256")
+                    cred_random = hmac.digest(scalar, b"SteadKey CredRandom v1\x01", "sha256")
                     encrypted = cbor.decode(response[2][37:])["hmac-secret"]
                     self.assertEqual(decrypt(encrypted), hmac.digest(cred_random, salts[:32], "sha256") +
                                      hmac.digest(cred_random, salts[32:], "sha256"))
                     expected["hmac-secret"] = encrypted
                 # The second credential predates extension support. §12.7
                 # omits hmac-secret, while §12.2 still requires the empty bstr.
-                cases.verify(key, response, challenge, expected, large if number == 1 else None, cached)
+                cases.verify(key, response, challenge, expected, large if number == 1 else None)
 
     def test_ble(self):
         ctap = Ctap2(NativeDevice(self.process, 1))

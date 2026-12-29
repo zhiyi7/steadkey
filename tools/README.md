@@ -6,6 +6,7 @@
 | --- | --- |
 | `steadkey_device.py` | 日常设备入口：SDK、构建、签名、验签、设备信息和明确选择的设备操作。 |
 | `steadkey_regression.py` | 回归入口。其分组实现在 `regression/`，包括 USB／BLE／客户端驱动、Python 和 Web 测试、主机 C 测试及夹具。实机组须从入口单独指定，不要拿内部驱动绕过参数门槛。 |
+| `regression/bitwarden/` | [Bitwarden 隔离回归](../docs/design/fido-compatibility.md#bitwarden-隔离回归)。`run.py` 编排容器，`Dockerfile` 构建浏览器环境，`vault.cjs` 操作 Web Vault，`authenticator.py` 将限定场景的 WebAuthn 请求转交主机 CTAP 端点。 |
 | `steadkey_protection.py` | 独立的一次性保护入口。硬件开通实现保留在这个文件，日常设备入口不调用它。 |
 | `steadkey_shared/` | 多个入口共享的 Python 参数解析、宿主执行、Docker、板型、签名和验签实现，不是 CLI。 |
 | `build_checks/` | 固件 CMake 或产物校验调用：查分区、禁止自动开通硬件保护、检查发布产物隔离。 |

@@ -44,3 +44,12 @@ node_modules/
 .env.*
 !.env.example
 *-failure.log
+
+# Local Bitwarden test data and browser diagnostics
+/tools/regression/bitwarden/*.db*
+/tools/regression/bitwarden/*.sqlite*
+/tools/regression/bitwarden/*.log
+/tools/regression/bitwarden/*.har
+/tools/regression/bitwarden/test-results/
+/tools/regression/bitwarden/playwright-report/
+/tools/regression/bitwarden/bwdata/
