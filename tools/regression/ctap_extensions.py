@@ -152,7 +152,8 @@ class ExtensionCases:
         check(response[1] == {"id": key.credential_id, "type": "public-key"}, "Wrong credential")
         check(set(response) <= {1, 2, 3, 4, 5, 7}, "Unexpected GA fields")
         check((7 in response) == (large_key is not None) and response.get(7) == large_key, "GA largeBlobKey")
-        check_auth(response[2], self.rp, expected, 0x19 if cached else 0x1d)
+        be = 0x08 if len(key.credential_id) == 32 else 0
+        check_auth(response[2], self.rp, expected, (0x01 if cached else 0x05) | be)
         key.public_key.verify(response[2] + challenge, response[3])
 
     def blob(self, rk, value):
@@ -161,14 +162,14 @@ class ExtensionCases:
         ext = None if value is None else {"credBlob": value}
         key, mc = self.make(ext, rk)
         stored = value is not None and len(value) <= 32
-        check_auth(mc[2], self.rp, {} if value is None else {"credBlob": stored}, 0x5d)
+        check_auth(mc[2], self.rp, {} if value is None else {"credBlob": stored}, 0x4d if rk else 0x45)
         check(5 not in mc, "Unsolicited largeBlobKey")
         self.verify(key, *self.get(key, {"credBlob": True}),
                     {"credBlob": value if stored else b""})
 
     def omissions(self, rk):
         key, mc = self.make({"credBlob": b"private", "credProtect": 2}, rk)
-        check_auth(mc[2], self.rp, {"credBlob": True, "credProtect": 2}, 0x5d)
+        check_auth(mc[2], self.rp, {"credBlob": True, "credProtect": 2}, 0x4d if rk else 0x45)
         # §6.2 ignores unknown inputs. SteadKey treats false as no request.
         for ext in (None, {"credBlob": False}, {"getCredBlob": True}, {"largeBlobKey": True},
                     {"minPinLength": True, "credProtect": 3, "hmac-secret-mc": {}}):
@@ -179,7 +180,7 @@ class ExtensionCases:
         # §12.7 SHOULD, adopted by SteadKey for new credentials. Never return
         # unsolicited MC output. The same salt must survive a protocol change.
         key, mc = self.make({"credProtect": 1, "getCredBlob": b"wrong"}, rk)
-        check_auth(mc[2], self.rp, {"credProtect": 1}, 0x5d)
+        check_auth(mc[2], self.rp, {"credProtect": 1}, 0x4d if rk else 0x45)
         check(5 not in mc, "Unsolicited key")
         outputs = []
         for protocol in (PinProtocolV1(), PinProtocolV2()):
@@ -203,7 +204,7 @@ class ExtensionCases:
         expected = {"hmac-secret": True, "hmac-secret-mc": encrypted, "credProtect": 3}
         if usb:
             expected["credBlob"] = True
-        check_auth(mc[2], self.rp, expected, 0x5d)
+        check_auth(mc[2], self.rp, expected, 0x4d if rk else 0x45)
         large = mc.get(5)
         if usb and rk:
             check(type(large) is bytes and len(large) == 32, "MC largeBlobKey")
@@ -230,7 +231,7 @@ class ExtensionCases:
             if request is not None:
                 ext["minPinLength"] = request
             _, mc = self.make(ext, False)
-            check_auth(mc[2], self.rp, {"credProtect": 1, **expected}, 0x5d)
+            check_auth(mc[2], self.rp, {"credProtect": 1, **expected}, 0x45)
 
     def multiple(self):
         # §§6.2–6.3: same request, per-credential outputs, unspecified order.
@@ -247,7 +248,7 @@ class ExtensionCases:
                 check(type(mc[5]) is bytes and len(mc[5]) == 32, "MC key type/length")
             else:
                 check(5 not in mc, "Unsolicited key")
-            check_auth(mc[2], self.rp, expected, 0x5d)
+            check_auth(mc[2], self.rp, expected, 0x4d)
             keys[key.credential_id] = key, value or b"", mc.get(5)
         check(len({row[2] for row in keys.values()}) == 3, "Credential-specific keys")
         # §6.8. Full credential management returns the protection policy and
@@ -297,7 +298,7 @@ class ExtensionCases:
             check(type(mc[5]) is bytes and len(mc[5]) == 32, "Expected largeBlobKey")
         else:
             check(5 not in mc, "Unadvertised key")
-        check_auth(mc[2], self.rp, expected, 0x5d)
+        check_auth(mc[2], self.rp, expected, 0x4d)
         info = self.ctap.send_cbor(4)
         check(info[4]["alwaysUv"] is False and ("clientPin" in info[4]) == usb, "PIN cache shape")
         request = {"credBlob": True, "largeBlobKey": True}
@@ -395,4 +396,4 @@ def device_cases(ctap, pin, usb, keepalive=None, minimum_rp=None):
             ExtensionCases(ctap, pin, None, keepalive, minimum_rp).minimum(raw[13])
             other = ExtensionCases(ctap, pin, None, keepalive, "sub." + minimum_rp)
             _, mc = other.make({"minPinLength": True}, False)
-            check_auth(mc[2], other.rp, {}, 0x5d)
+            check_auth(mc[2], other.rp, {}, 0x45)

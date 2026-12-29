@@ -169,7 +169,7 @@ class WireTests(unittest.TestCase):
         cases = ExtensionCases(ctap, "1111", None)
         key, mc = cases.make({"credProtect": 2, "credBlob": b"x", "hmac-secret": True,
                               "hmac-secret-mc": {}, "largeBlobKey": True, "minPinLength": True}, False)
-        check_auth(mc[2], cases.rp, {}, 0x5d)
+        check_auth(mc[2], cases.rp, {}, 0x45)
         self.assertNotIn(5, mc)
         cases.verify(key, *cases.get(key, {"credBlob": True, "hmac-secret": {}, "largeBlobKey": True}), {})
 
@@ -179,10 +179,10 @@ class WireTests(unittest.TestCase):
         allowed.minimum(4)
         other = self.usb("sub.allowed.invalid")
         _, mc = other.make({"minPinLength": True}, False)
-        check_auth(mc[2], other.rp, {}, 0x5d)
+        check_auth(mc[2], other.rp, {}, 0x45)
         Config(other.ctap, other.protocol, other.token(0x20)).set_min_pin_length(rp_ids=[other.rp])
         _, mc = allowed.make({"minPinLength": True}, False)
-        check_auth(mc[2], allowed.rp, {}, 0x5d)
+        check_auth(mc[2], allowed.rp, {}, 0x45)
 
     def test_status_vectors(self):
         # Exercise each independently, so a missing MC dependency cannot mask

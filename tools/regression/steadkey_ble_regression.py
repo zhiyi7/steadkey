@@ -908,7 +908,7 @@ class Board:
         response = await self.command(route, 1, request)
         data = response[2]
         verify(response[1] == "none" and data[:32] == hashlib.sha256(rp.encode()).digest(), "Registration RP binding")
-        verify(data[32] & 0x5D == 0x5D and data[53:55] == b"\x00\x20", "Registration flags and credential ID length")
+        verify(data[32] & 0x5D == (0x4D if discoverable else 0x45) and data[53:55] == b"\x00\x20", "Registration flags and credential ID length")
         return data[55:87], cbor2.loads(data[87:])
 
     async def assertion(self, token, rp, credential=None, route="fido"):
@@ -1105,7 +1105,7 @@ def backup_cipher(header, key, sequence, data, *, decrypt=False):
     return (cipher.decrypt if decrypt else cipher.encrypt)(nonce, data, header + index)
 
 
-def check_signature(rp, credential, cose, response, challenge, flags=(0x1D,)):
+def check_signature(rp, credential, cose, response, challenge, flags=(0x0D,)):
     verify(response[1]["id"] == credential, "Assertion credential")
     data = response[2]
     verify(data[:32] == hashlib.sha256(rp.encode()).digest(), "Assertion RP binding")
@@ -1129,7 +1129,7 @@ async def check_windows_preflight_and_touch(board, rp, credential, public_key, *
            "Windows preflight returns the same ID without presence, verification, count, or a valid signature")
     args[2] = os.urandom(32)
     response = await board.command("fido", 2, args)
-    check_signature(rp, credential, public_key, response, args[2], flags=(0x19,))
+    check_signature(rp, credential, public_key, response, args[2], flags=(0x09,))
     if expiry is not None:
         await asyncio.sleep(expiry)
         await board.get_info("fido", cached=False)

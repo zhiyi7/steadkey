@@ -367,7 +367,7 @@ static uint8_t make_credential(cbor_item args, cbor_writer *writer, const ctap_u
     /* This adapter translates normalized wire fields, while generation and
        persistence are shared for the USB and BLE CTAP entry points. */
     passkey_item_data attributes = {.algorithm = (passkey_algorithm)request.algorithm, .rp_id_length = rp.length,
-        .backup_eligible = true, .backed_up = true,
+        .backup_eligible = rk_enabled, .backed_up = false,
         // §12.7 recommends associating both CredRandom values even without MC input.
         // Only an explicit request gets a registration extension output.
         .has_hmac_secret = supported_extensions(ui) != CTAP_EXT_NONE,
@@ -421,7 +421,7 @@ static uint8_t make_credential(cbor_item args, cbor_writer *writer, const ctap_u
             }
         }
     }
-    ctap_wire_write_make_response(writer, &request, rp_hash, BACKUP_ELIGIBLE | BACKUP_STATE,
+    ctap_wire_write_make_response(writer, &request, rp_hash, rk_enabled ? BACKUP_ELIGIBLE : 0,
                                  cred_id, id_length, generated_key.bytes, min_pin,
                                  large_blob_enabled ? lb_key : NULL,
                                  mc_response_length ? mc_response : NULL, mc_response_length);
