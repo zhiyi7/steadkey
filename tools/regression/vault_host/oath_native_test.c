@@ -454,14 +454,28 @@ static void web_write_then_usb_touch(void)
         label[5] += i;
         ids[i] = web_write(token, NULL, label);
     }
+    state_reads = 0;
     assert(web_request(STEADKEY_PRIVATE_BUSINESS_TOTP_LIST, NULL, NULL, token, reply, &response) == STEADKEY_OK);
     assert(cbor_key(response, 1).value == 16 && cbor_key(response, 3).value == 17);
+    assert(state_reads == 3); /* Count, then one check and one unwrap for the whole page. */
     web_offset = cbor_key(response, 2).value;
     listings = inventories = 0;
+    state_reads = 0;
     assert(web_request(STEADKEY_PRIVATE_BUSINESS_TOTP_LIST, NULL, NULL, token, reply, &response) == STEADKEY_OK);
     assert(cbor_key(response, 1).value == 1 && cbor_key(response, 2).value == 17);
+    assert(state_reads == 2);
     assert(listings == 1 && inventories == 0);
+    web_offset = 10; /* A nonsequential seek shares the page's context with its rows. */
+    state_reads = 0;
+    assert(web_request(STEADKEY_PRIVATE_BUSINESS_TOTP_LIST, NULL, NULL, token, reply, &response) == STEADKEY_OK);
+    assert(cbor_key(response, 1).value == 7 && state_reads == 3);
     web_offset = 0;
+    state_reads = 0;
+    assert(apdu(0xa1, 0, NULL, 0, reply, &length) == 0x6100 && state_reads == 2);
+    state_reads = 0;
+    assert(apdu(0xa5, 0, NULL, 0, reply, &length) == 0x6100 && state_reads == 2);
+    state_reads = 0;
+    assert(apdu(0xa5, 0, NULL, 0, reply, &length) == 0x9000 && state_reads == 2);
     /* Damage outside the first batch must have no bearing on a rewrap. */
     vault_item_cursor scan = {0};
     vault_entry_id last;
@@ -777,9 +791,13 @@ int main(void)
     assert(apdu(0xa4, 4, aid, sizeof(aid), response, &response_size) == 0x9000);
     /* Le=25 forces the two remaining accounts onto separate response pages. */
     const uint8_t refresh[] = {0, 0xa4, 0, 1, 10, 0x74, 8, 0, 0, 0, 0, 0, 0, 0, 1, 25};
+    state_reads = 0;
     response_size = steadkey_ccid_dispatch_apdu(refresh, sizeof(refresh), response, sizeof(response));
     assert(response_size >= 2 && response[response_size-2] == 0x61 && response[response_size-1] == 0);
+    assert(state_reads == 1);
+    state_reads = 0;
     assert(apdu(0xa5, 0, NULL, 0, response, &response_size) == 0x9000);
+    assert(state_reads == 1);
     assert(apdu(2, 0, delete_z, sizeof(delete_z), response, &response_size) == 0x9000);
     /* A DELETE followed by the normal GUI refresh must still work. */
     assert(apdu(0xa4, 4, aid, sizeof(aid), response, &response_size) == 0x9000);

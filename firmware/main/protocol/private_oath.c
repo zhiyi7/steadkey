@@ -159,7 +159,8 @@ static struct {
     uint32_t epoch, position, total;
 } listing;
 
-static steadkey_result seek_page(vault_item_cursor *cursor, uint32_t position, uint32_t *total)
+static steadkey_result seek_page(oath_list_request *request, vault_item_cursor *cursor,
+    uint32_t position, uint32_t *total)
 {
     steadkey_result rc = oath_count(total);
     if (rc != STEADKEY_OK) return rc;
@@ -167,13 +168,13 @@ static steadkey_result seek_page(vault_item_cursor *cursor, uint32_t position, u
     *cursor = (vault_item_cursor){0};
     vault_entry_id id;
     for (uint32_t i = 0; i < position; ++i) {
-        rc = oath_next(true, cursor, &id, NULL);
+        rc = oath_list_next(request, true, cursor, &id, NULL);
         if (rc != STEADKEY_OK) return rc;
     }
     return STEADKEY_OK;
 }
 
-static uint8_t list_page(cbor_item args, const uint8_t *token, cbor_writer *writer)
+static uint8_t list_page(oath_list_request *request, cbor_item args, const uint8_t *token, cbor_writer *writer)
 {
     const cbor_item time = cbor_key(args, 2), offset = cbor_key(args, 3);
     if (!valid_timestamp(time) || !offset.data || offset.type != 0 || offset.value > UINT32_MAX)
@@ -189,7 +190,7 @@ static uint8_t list_page(cbor_item args, const uint8_t *token, cbor_writer *writ
         !memcmp(listing.token, token, sizeof(listing.token));
     if (resume) cursor = listing.cursor;
     else {
-        const steadkey_result rc = seek_page(&cursor, position, &total);
+        const steadkey_result rc = seek_page(request, &cursor, position, &total);
         if (rc != STEADKEY_OK) return result_status(rc);
     }
     cbor_head(writer, 5, 3);
@@ -200,10 +201,10 @@ static uint8_t list_page(cbor_item args, const uint8_t *token, cbor_writer *writ
     while (position < total && count < 16) {
         totp_item_data data = {0};
         vault_item_cursor next = cursor;
-        const steadkey_result r = oath_next(true, &next, &id, &data);
+        const steadkey_result r = oath_list_next(request, true, &next, &id, &data);
         if (r == STEADKEY_ERR_STALE_CURSOR && resume) {
             resume = false;
-            const steadkey_result rc = seek_page(&cursor, position, &total);
+            const steadkey_result rc = seek_page(request, &cursor, position, &total);
             if (rc != STEADKEY_OK) return result_status(rc);
             continue;
         }
@@ -311,8 +312,13 @@ uint8_t steadkey_private_oath_request(cbor_item args, const uint8_t *binding, si
         steadkey_oath_web_close(token);
         oath_forget_key();
         return STEADKEY_CTAP_STATUS_OK;
-    case STEADKEY_PRIVATE_BUSINESS_TOTP_LIST:
-        return granted ? list_page(args, token, writer) : STEADKEY_PRIVATE_STATUS_VIEWREQUIRED;
+    case STEADKEY_PRIVATE_BUSINESS_TOTP_LIST: {
+        if (!granted) return STEADKEY_PRIVATE_STATUS_VIEWREQUIRED;
+        oath_list_request request = {0};
+        const uint8_t status = list_page(&request, args, token, writer);
+        oath_list_end(&request);
+        return status;
+    }
     case STEADKEY_PRIVATE_BUSINESS_TOTP_READ:
         return granted ? read_one(args, binding, length, ui, granted, confirmed, writer) : STEADKEY_PRIVATE_STATUS_VIEWREQUIRED;
     }

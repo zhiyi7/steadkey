@@ -273,13 +273,38 @@ steadkey_result oath_find(bool authorized, const vault_entry_id *id, const uint8
     return rc;
 }
 
+static steadkey_result next_item(const vault_record_context *ctx, vault_item_cursor *cursor,
+    vault_entry_id *id, totp_item_data *out)
+{
+    steadkey_result rc = totp_find_many(ctx, cursor, id);
+    if (rc == STEADKEY_OK && out) rc = totp_find_unique(ctx, id, NULL, 0, NULL, out);
+    return rc;
+}
+
+steadkey_result oath_list_next(oath_list_request *request, bool granted, vault_item_cursor *cursor,
+    vault_entry_id *id, totp_item_data *out)
+{
+    if (!granted) return STEADKEY_ERR_OATH_AUTHORIZATION_REQUIRED;
+    vault_record_context ctx = {.area = request->area, .record_key = &request->key};
+    if (!request->area) {
+        steadkey_result rc = open_context(granted, &ctx, &request->key);
+        if (rc != STEADKEY_OK) return rc;
+        request->area = ctx.area;
+    }
+    return next_item(&ctx, cursor, id, out);
+}
+
+void oath_list_end(oath_list_request *request)
+{
+    mbedtls_platform_zeroize(request, sizeof(*request));
+}
+
 steadkey_result oath_next(bool authorized, vault_item_cursor *cursor, vault_entry_id *id, totp_item_data *out)
 {
     vault_item_key key = {0};
     vault_record_context ctx;
     steadkey_result rc = open_context(authorized, &ctx, &key);
-    if (rc == STEADKEY_OK) rc = totp_find_many(&ctx, cursor, id);
-    if (rc == STEADKEY_OK && out) rc = totp_find_unique(&ctx, id, NULL, 0, NULL, out);
+    if (rc == STEADKEY_OK) rc = next_item(&ctx, cursor, id, out);
     mbedtls_platform_zeroize(&key, sizeof(key));
     return rc;
 }

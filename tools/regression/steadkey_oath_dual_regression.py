@@ -74,6 +74,7 @@ async def web_find(board, capacity, label, *, present=True, digits=8):
     check(len(matching) == int(present), f"Unexpected Web OATH account count for {label}")
     if present:
         key = matching[0][7]
+        check(matching[0].get(2) == CODE[-digits:], "Web list RFC 6238 code")
         shown = await board.management_call(4, {2: key, 3: TIME})
         check(shown[5] == digits and shown[2] == CODE[-digits:], "Web RFC 6238 code")
         return key
@@ -164,6 +165,8 @@ async def run(args, pin, password):
                 check(await web_write(board, first) == await web_find(board, capacity, first),
                       "Web create returned the ID of the resulting record")
                 account = usb_find(usb, first)
+                codes = [code for row, code in usb.calculate_all(TIME).items() if row.id == account.id]
+                check(len(codes) == 1 and codes[0] and codes[0].value == CODE, "USB CALCULATE ALL RFC 6238 code")
                 usb.rename_credential(account.id, second, ISSUER)
                 usb_find(usb, first, present=False)
                 await web_find(board, capacity, first, present=False)

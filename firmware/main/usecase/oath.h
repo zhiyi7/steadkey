@@ -17,6 +17,14 @@ steadkey_result oath_set_access(bool authorized, const uint8_t *key);
 steadkey_result oath_reset(void);
 steadkey_result oath_restore_key(bool authorized);
 steadkey_result oath_count(uint32_t *out);
+/* Zero-initialize for one synchronous list request. Never retain with the paging cursor. */
+typedef struct {
+    vault_item_key key;
+    char area;
+} oath_list_request;
+steadkey_result oath_list_next(oath_list_request *request, bool granted, vault_item_cursor *cursor,
+    vault_entry_id *id, totp_item_data *out);
+void oath_list_end(oath_list_request *request);
 steadkey_result oath_next(bool authorized, vault_item_cursor *cursor, vault_entry_id *id, totp_item_data *out);
 steadkey_result oath_find(bool authorized, const vault_entry_id *id, const uint8_t *name, size_t length,
     vault_entry_id *found, totp_item_data *out);

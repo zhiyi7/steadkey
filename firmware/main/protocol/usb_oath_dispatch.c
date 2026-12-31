@@ -73,13 +73,12 @@ static bool copy_entry(smartcard_oath_entry *entry, const totp_item_data *data)
 
 static smartcard_oath_read_result read_next(void *context, vault_item_cursor *cursor, smartcard_oath_entry *entry)
 {
-    (void)context;
     vault_entry_id id;
     totp_item_data data = {0};
     steadkey_result rc;
     for (;;) {
         const vault_item_cursor previous = *cursor;
-        rc = oath_next(granted(), cursor, &id, &data);
+        rc = oath_list_next(context, granted(), cursor, &id, &data);
         if (rc == STEADKEY_OK) {
             if (copy_entry(entry, &data)) break;
             rc = STEADKEY_ERR_RECORD_FORMAT_INVALID;
@@ -171,7 +170,9 @@ static bool confirm(void *context)
 
 size_t usb_ccid_oath_run(const smartcard_apdu *request, uint8_t *output, size_t capacity)
 {
-    static const smartcard_oath_storage storage = {
+    oath_list_request list = {0};
+    const smartcard_oath_storage storage = {
+        .context = &list,
         .access = access, .auth_epoch = access_epoch, .unlock = unlock, .set_access = set_access,
         .challenge = challenge, .read = read_next, .lookup = lookup, .put = put,
         .remove = remove_entry, .rename = rename_entry, .erase = erase, .confirm = confirm,
@@ -187,6 +188,7 @@ size_t usb_ccid_oath_run(const smartcard_apdu *request, uint8_t *output, size_t 
     const bool was_granted = granted();
     if (selecting) steadkey_oath_cancel_touch();
     const size_t length = smartcard_oath_run(&session, &storage, request, output, capacity);
+    oath_list_end(&list);
     if ((selecting || was_granted) && !granted()) oath_forget_key();
     return length;
 }
