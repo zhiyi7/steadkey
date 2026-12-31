@@ -35,5 +35,6 @@ steadkey_result totp_delete(const vault_record_context *storage, const vault_ent
 
 steadkey_result totp_prepare_key(const uint8_t *access_key, vault_item_key *out);
 steadkey_result totp_count(char area, uint32_t *count);
+steadkey_result totp_check_move_source(char area, const vault_item_key *key);
 steadkey_result totp_move_all(char source, char target, const vault_item_key *old_key, const vault_item_key *new_key);
 steadkey_result totp_delete_first(char area);

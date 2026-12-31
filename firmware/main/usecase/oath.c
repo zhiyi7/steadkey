@@ -175,12 +175,16 @@ steadkey_result oath_set_access(bool authorized, const uint8_t *key)
     rc = totp_count(next.next.area, &target);
     if (rc != STEADKEY_OK) goto done;
     if (target) { rc = STEADKEY_ERR_OATH_CHANGE_STATE_INVALID; goto done; }
+    /* A failed move is resumed on every boot. Catch existing damage while
+     * the old area is still usable and no change record has been published. */
+    rc = storage_key(&active, &previous.key);
+    if (rc == STEADKEY_OK) rc = totp_check_move_source(active.area, &previous.key);
+    if (rc != STEADKEY_OK) goto done;
     /* Ensure first-ever provisioning publishes its old area before a move can
        put rows in B, even when the initial store was empty. */
     rc = oath_check_upsert(&active);
     if (rc != STEADKEY_OK) goto done;
-    rc = storage_key(&active, &previous.key);
-    if (rc == STEADKEY_OK) rc = storage_key(&next.next, &next.key);
+    rc = storage_key(&next.next, &next.key);
     if (rc == STEADKEY_OK && RANDOM_ARRAY(previous.operation) != STEADKEY_OK) rc = STEADKEY_ERR_CRYPTO_OPERATION_FAILED;
     if (rc != STEADKEY_OK) goto done;
     memcpy(next.operation, previous.operation, sizeof(next.operation));

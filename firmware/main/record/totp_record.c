@@ -351,6 +351,24 @@ steadkey_result totp_count(char area, uint32_t *count)
     return vault_count_namespace(group, count);
 }
 
+steadkey_result totp_check_move_source(char area, const vault_item_key *key)
+{
+    const vault_record_context storage = {.area = area, .record_key = key};
+    vault_item_cursor cursor = {0};
+    for (;;) {
+        vault_entry_id id;
+        steadkey_result rc = totp_find_many(&storage, &cursor, &id);
+        if (rc == STEADKEY_CURSOR_END) return STEADKEY_OK;
+        if (rc == STEADKEY_OK) {
+            totp_wire_record wire;
+            rc = read_wire(&storage, &id, &wire);
+            mbedtls_platform_zeroize(&wire, sizeof(wire));
+        }
+        if (record_is_damaged(rc)) return STEADKEY_ERR_DATA_CORRUPT;
+        if (rc != STEADKEY_OK) return rc;
+    }
+}
+
 steadkey_result totp_move_all(char source, char target, const vault_item_key *old_key, const vault_item_key *new_key)
 {
     return record_move_all(STEADKEY_RECORD_NS_TOTP, source, target, old_key, new_key, NULL, MAX_RECORD);

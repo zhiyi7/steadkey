@@ -432,6 +432,27 @@ static void web_write_then_usb_touch(void)
     assert(cbor_key(response, 1).value == 1 && cbor_key(response, 2).value == 17);
     assert(listings == 1 && inventories == 0);
     web_offset = 0;
+    /* A failure after the first batch must not strand earlier accounts
+     * in the destination or leave a journal that blocks the next boot. */
+    vault_item_cursor scan = {0};
+    vault_entry_id last;
+    for (size_t i = 0; i < 17; ++i)
+        assert(oath_next(false, &scan, &last, NULL) == STEADKEY_OK);
+    char path[8 + VAULT_ITEM_NAME_BYTES] = "a/totp/";
+    memcpy(path + 7, last.bytes, sizeof(last.bytes));
+    struct row *damaged = lookup(path);
+    assert(damaged);
+    damaged->key.bytes[0] ^= 1;
+    const uint8_t password_key[16] = {0x11};
+    assert(oath_set_access(false, password_key) == STEADKEY_ERR_DATA_CORRUPT);
+    assert(!lookup("state/oathchgold") && !lookup("state/oathchgnew"));
+    uint32_t count;
+    assert(totp_count('a', &count) == STEADKEY_OK && count == 17);
+    assert(totp_count('b', &count) == STEADKEY_OK && count == 0);
+    assert(oath_bootstrap() == STEADKEY_OK);
+    bool locked;
+    assert(oath_access(&locked, NULL, NULL) == STEADKEY_OK && !locked);
+    damaged->key.bytes[0] ^= 1;
     for (size_t i = 0; i < 17; ++i) assert(oath_remove(false, &ids[i], NULL, 0) == STEADKEY_OK);
 }
 
@@ -485,6 +506,18 @@ int main(void)
     assert(lookup(path) && memcmp(&lookup(path)->key, &first_mode, sizeof(first_mode)));
     assert(oath_find(false, &key, NULL, 0, NULL, &entry) == STEADKEY_ERR_OATH_AUTHORIZATION_REQUIRED);
     assert(oath_set_access(false, second) == STEADKEY_ERR_OATH_AUTHORIZATION_REQUIRED);
+    struct row *broken = lookup(path);
+    const uint32_t before = oath_epoch();
+    broken->key.bytes[0] ^= 1;
+    assert(oath_set_access(true, second) == STEADKEY_ERR_DATA_CORRUPT);
+    assert(oath_set_access(true, NULL) == STEADKEY_ERR_DATA_CORRUPT);
+    assert(oath_epoch() == before && !lookup("state/oathchgold") && !lookup("state/oathchgnew"));
+    assert(oath_count(&count) == STEADKEY_OK && count == 1);
+    broken->key.bytes[0] ^= 1;
+    broken->data[0] ^= 1;
+    assert(oath_set_access(true, second) == STEADKEY_ERR_DATA_CORRUPT);
+    broken->data[0] ^= 1;
+    assert(oath_bootstrap() == STEADKEY_OK);
     uint8_t account[] = {0x71, 1, 'X', 0x73, 4, 0x21, 7, 1, 2};
     uint8_t response[128];
     size_t response_size;

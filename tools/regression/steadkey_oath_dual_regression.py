@@ -5,8 +5,9 @@
 # ///
 """Cross-check the real Web management protocol and Yubikit/PCSC on one paired S3.
 
-Requires an existing OATH access password. Changes only a randomly named test
-account; does not set/remove the password, reset an app or change pairing.
+Requires an existing OATH access password. The normal run changes only a
+randomly named test account. The explicit damaged fixture case attempts
+password removal on a disposable device and expects it to be rejected.
 """
 
 import argparse
@@ -85,6 +86,25 @@ async def web_write(board, label, key=None, *, digits=8):
     return saved[7]
 
 
+async def check_damaged_fixture(board, usb, password):
+    # Pre-provision one unreadable record and one intact RFC test account.
+    # Never inject a storage fault through a production management command.
+    page = await board.management_call(18, {2: TIME, 3: 0})
+    check(page[2] == page[3] == 2 and len(page[1]) == 2, "Expected exactly two fixture records")
+    healthy = [row for row in page[1] if row.get(1) == "Migration" and row.get(6) == ISSUER]
+    check(len(healthy) == 1 and healthy[0].get(2) == CODE and sum(90 in row for row in page[1]) == 1,
+          "Expected the migration fixture and one unreadable record")
+    original = board.oath_id
+    await ble.expect(ble.STATUS_CODE["corrupt"], board.set_totp_access(None))
+    await board.close_totp_view()
+    await web_unlock(board, password)
+    shown = await board.management_call(4, {2: healthy[0][7], 3: TIME})
+    check(board.oath_id == original and shown[2] == CODE, "Old OATH ID, password and healthy account survive")
+    usb_find(usb, "Migration")
+    await board.close_totp_view()
+    print("PASS damaged source rejects OATH migration before changing the password or moving accounts")
+
+
 async def run(args, pin, password):
     reader = find_reader(args.serial)
     nonce = secrets.token_hex(6)
@@ -110,6 +130,8 @@ async def run(args, pin, password):
                 check(compare_digest(usb.derive_key(proof_input), ble.oath_derive_key(proof_input, board.oath_id)),
                       "The designated USB and BLE peers do not share the same OATH app")
                 same_device = True
+                if args.damaged_fixture:
+                    return await check_damaged_fixture(board, usb, password)
                 for label in labels:
                     usb_find(usb, label, present=False)
                 mutated = True
@@ -163,11 +185,15 @@ def main():
     buttons.add_argument("--fixture-port", help="Separate dry-contact fixture serial port")
     parser.add_argument("--fixture-id", help="Eight-character registered fixture ID")
     parser.add_argument("--quiet", action="store_true", help="Do not rely on diagnostic logs")
+    parser.add_argument("--damaged-fixture", action="store_true",
+                        help="Disposable board only: attempt password removal with one damaged OATH record")
     args = parser.parse_args()
     if bool(args.fixture_port) != bool(args.fixture_id):
         parser.error("--fixture-port and --fixture-id must be specified together")
     pin = getpass.getpass("SteadKey management PIN: ")
     password = getpass.getpass("Existing OATH password: ")
+    if args.damaged_fixture and (pin != "1111" or password != "111111a"):
+        parser.error("the damaged fixture requires the isolated test credentials")
     if not pin.isascii() or not 4 <= len(pin) <= 63 or not password:
         parser.error("an existing management PIN and OATH access password are required")
     asyncio.run(asyncio.wait_for(run(args, pin.encode(), password), timeout=150))
