@@ -175,12 +175,10 @@ static steadkey_result commit_pin(const pin_check_record *check, key_operation o
     return key_state_commit(KEY_PIN, op, wire, wrap->bytes, dek, finish_pin_change);
 }
 
-static const uint8_t session_label[] = "SteadKey vault RAM data v1";
 static struct {
     bool open;
     vault_item_area area;
-    uint8_t transient_key[KEY_SIZE];
-    uint8_t sealed_key[KEY_SIZE + SEAL_OVERHEAD];
+    vault_item_key key;
 } session;
 
 void pin_vault_lock(void)
@@ -198,12 +196,9 @@ steadkey_result pin_vault_copy_key(vault_item_key *out, vault_item_area *area)
     if (!out) return STEADKEY_ERR_INVALID_ARGUMENT;
     mbedtls_platform_zeroize(out, sizeof(*out));
     if (!session.open) return STEADKEY_ERR_ACCESS_DENIED;
-    const steadkey_result rc = steadkey_crypto_result(vault_unseal(session.transient_key,
-        session_label, sizeof(session_label) - 1, session.sealed_key,
-        sizeof(session.sealed_key), out->bytes, sizeof(out->bytes)));
-    if (rc == STEADKEY_OK && area) *area = session.area;
-    if (rc != STEADKEY_OK) mbedtls_platform_zeroize(out, sizeof(*out));
-    return rc;
+    *out = session.key;
+    if (area) *area = session.area;
+    return STEADKEY_OK;
 }
 
 steadkey_result pin_vault_get_status(pin_vault_status *out)
@@ -243,20 +238,11 @@ bool pin_vault_is_configured(void)
     return pin_check_find_active_area(&area) != STEADKEY_ERR_PIN_CHECK_RECORD_NOT_FOUND;
 }
 
-static steadkey_result open_session(vault_item_area area, const vault_item_key *key)
+static void open_session(vault_item_area area, const vault_item_key *key)
 {
-    steadkey_result rc;
-    if (random_bytes(session.transient_key, sizeof(session.transient_key)) != STEADKEY_OK)
-        rc = STEADKEY_ERR_RANDOM_GENERATION_FAILED;
-    else
-        rc = steadkey_crypto_result(vault_seal(session.transient_key, session_label,
-            sizeof(session_label) - 1, key->bytes, sizeof(key->bytes), session.sealed_key,
-            sizeof(session.sealed_key)));
-    if (rc == STEADKEY_OK) {
-        session.area = area;
-        session.open = true;
-    } else pin_vault_lock();
-    return rc;
+    session.key = *key;
+    session.area = area;
+    session.open = true;
 }
 
 steadkey_result pin_vault_unlock(const pin_input_material *material, pin_verify_result *out)
@@ -274,7 +260,7 @@ steadkey_result pin_vault_unlock(const pin_input_material *material, pin_verify_
     if (rc == STEADKEY_OK) rc = verify(&check, material, out, &key, NULL, true, NULL);
     if (rc == STEADKEY_OK && out->state == PIN_VERIFY_WRONG) pin_vault_lock();
     if (rc == STEADKEY_OK && out->state == PIN_VERIFY_MATCH && !session.open) {
-        rc = open_session(check.area, &key);
+        open_session(check.area, &key);
     }
     mbedtls_platform_zeroize(&key, sizeof(key));
     return rc;
@@ -503,7 +489,7 @@ steadkey_result pin_vault_restore(pin_input_material *material)
     if (!rc) rc = require_empty();
     if (!rc) rc = commit_pin(&check, KEY_RESTORE, &wrap, &dek);
     mbedtls_platform_zeroize(&wrap, sizeof(wrap));
-    if (!rc) rc = open_session(check.area, &dek);
+    if (!rc) open_session(check.area, &dek);
     mbedtls_platform_zeroize(&dek, sizeof(dek));
     return rc;
 }

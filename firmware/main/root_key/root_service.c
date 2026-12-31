@@ -150,12 +150,11 @@ bool root_service_info(uint8_t *source, uint8_t *slot)
 static const char *const mac_labels[STEADKEY_MAC_COUNT] = {
     [STEADKEY_MAC_FIDO_PREFLIGHT] = "SteadKey vault preflight v2",
     [STEADKEY_MAC_FIDO_UV_PREFLIGHT] = "SteadKey vault preflight v3",
-    [STEADKEY_MAC_ENTROPY_FALLBACK] = "SteadKey recovery RNG output v2",
 };
 
-static steadkey_result root_service_mac_from(const uint8_t record[BINDING_BYTES], steadkey_mac_purpose purpose,
-                                                   const void *data, size_t length, uint8_t out[KEY_SIZE])
+steadkey_result root_service_mac(steadkey_mac_purpose purpose, const void *data, size_t length, uint8_t out[KEY_SIZE])
 {
+    if (!ready) return STEADKEY_ERR_CRYPTO_PROVIDER_STATE_INVALID;
     if ((unsigned)purpose >= STEADKEY_MAC_COUNT || !data || !out) return STEADKEY_ERR_INVALID_ARGUMENT;
     if (purpose == STEADKEY_MAC_PIN_PREKEY) {
         static const char prefix[] = STEADKEY_PIN_PREKEY_LABEL;
@@ -163,9 +162,9 @@ static steadkey_result root_service_mac_from(const uint8_t record[BINDING_BYTES]
         if (length != prefix_length + PIN_MATERIAL_SIZE + 1 + DEVICE_BYTES ||
             memcmp(data, prefix, prefix_length) ||
             ((const uint8_t *)data)[prefix_length + PIN_MATERIAL_SIZE] != CRYPTO_VERSION ||
-            memcmp((const uint8_t *)data + length - DEVICE_BYTES, record + DEVICE_AT, DEVICE_BYTES))
+            memcmp((const uint8_t *)data + length - DEVICE_BYTES, binding + DEVICE_AT, DEVICE_BYTES))
             return STEADKEY_ERR_INVALID_ARGUMENT;
-        return root_mac(record, data, length, out);
+        return root_mac(binding, data, length, out);
     }
     uint8_t input[352];
     const char *label = mac_labels[purpose];
@@ -174,41 +173,9 @@ static steadkey_result root_service_mac_from(const uint8_t record[BINDING_BYTES]
     if (length > sizeof(input) - n) return STEADKEY_ERR_INVALID_ARGUMENT;
     memcpy(input, label, n);
     memcpy(input + n, data, length);
-    steadkey_result status = root_mac(record, input, n + length, out);
+    steadkey_result status = root_mac(binding, input, n + length, out);
     mbedtls_platform_zeroize(input, n + length);
     return status;
-}
-
-steadkey_result root_service_mac(steadkey_mac_purpose purpose, const void *data, size_t length, uint8_t out[KEY_SIZE])
-{
-    return ready ? root_service_mac_from(binding, purpose, data, length, out) : STEADKEY_ERR_CRYPTO_PROVIDER_STATE_INVALID;
-}
-
-steadkey_result root_service_entropy_mac(const void *data, size_t length, uint8_t out[KEY_SIZE])
-{
-    if (ready) return root_service_mac(STEADKEY_MAC_ENTROPY_FALLBACK, data, length, out);
-
-    vault_root_binding root;
-    steadkey_result opened = root_binding_find_unique(&root);
-    if (opened == STEADKEY_OK) {
-        activate(&root);
-        mbedtls_platform_zeroize(&root, sizeof(root));
-        steadkey_result rc = root_service_mac(STEADKEY_MAC_ENTROPY_FALLBACK, data, length, out);
-        root_service_close();
-        return rc;
-    }
-    mbedtls_platform_zeroize(&root, sizeof(root));
-    if (opened != STEADKEY_ERR_ROOT_BINDING_NOT_FOUND) return STEADKEY_ERR_CRYPTO_PROVIDER_STATE_INVALID;
-
-    /* Apply the same existing hardware priority as initialization. A blank
-     * device without a hardware root is distinct from a failed existing root. */
-    platform_root_candidate candidates[PLATFORM_ROOT_MAX_CANDIDATES];
-    size_t count = 0;
-    if (platform_root_candidates(candidates, PLATFORM_ROOT_MAX_CANDIDATES, &count) != STEADKEY_OK)
-        return STEADKEY_ERR_CRYPTO_PROVIDER_STATE_INVALID;
-    if (!count) return STEADKEY_ERR_RANDOM_GENERATION_FAILED;
-    uint8_t record[BINDING_BYTES] = {[SOURCE_AT] = ROOT_HARDWARE, [SLOT_AT] = candidates[0].slot};
-    return root_service_mac_from(record, STEADKEY_MAC_ENTROPY_FALLBACK, data, length, out);
 }
 
 static steadkey_result derive_scope_key(steadkey_scope scope, uint8_t out[KEY_SIZE])

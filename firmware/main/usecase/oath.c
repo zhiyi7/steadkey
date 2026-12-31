@@ -10,7 +10,7 @@ static bool changing;
 static uint32_t epoch = 1;
 static struct {
     bool ready;
-    uint8_t wrap[32], nonce[12], sealed[VAULT_ITEM_KEY_BYTES + 16];
+    vault_item_key key;
 } cache;
 
 uint32_t oath_epoch(void) { return epoch; }
@@ -62,17 +62,14 @@ static steadkey_result storage_key(const oath_check_record *state, vault_item_ke
 
 static steadkey_result cache_open(const oath_check_record *state, vault_item_key *out)
 {
-    static const uint8_t domain[] = "SteadKey OATH session data key";
     if (!state->has_password) return storage_key(state, out);
     if (cache.ready) {
-        if (steadkey_gcm(false, cache.wrap, cache.nonce, domain, sizeof(domain), cache.sealed,
-            sizeof(cache.sealed), out->bytes, sizeof(out->bytes)) == STEADKEY_OK) return STEADKEY_OK;
-        oath_forget_key();
+        *out = cache.key;
+        return STEADKEY_OK;
     }
     steadkey_result rc = storage_key(state, out);
-    if (rc == STEADKEY_OK && RANDOM_ARRAY(cache.wrap) == STEADKEY_OK && RANDOM_ARRAY(cache.nonce) == STEADKEY_OK &&
-        steadkey_gcm(true, cache.wrap, cache.nonce, domain, sizeof(domain), out->bytes, sizeof(out->bytes),
-            cache.sealed, sizeof(cache.sealed)) == STEADKEY_OK) {
+    if (rc == STEADKEY_OK) {
+        cache.key = *out;
         cache.ready = true;
     } else {
         oath_forget_key();

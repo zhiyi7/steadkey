@@ -5,6 +5,7 @@
 
 /* Fixed namespaces. Do not change their values without changing the disk format. */
 #define STEADKEY_RECORD_NS_STATE "state"
+#define STEADKEY_RECORD_NS_STATE_BACKUP "state_backup"
 #define STEADKEY_RECORD_KEY_FILL_CLIENTS "fill_clients"
 #define STEADKEY_RECORD_NS_SETTINGS "settings"
 #define STEADKEY_RECORD_NS_PIV "piv"

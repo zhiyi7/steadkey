@@ -10,10 +10,8 @@ enum {
     SOURCE = 5, SLOT, DEVICE, GENERATIONS = DEVICE + 6,
     SOFTWARE = GENERATIONS + 8 * 16, RESERVED = SOFTWARE + KEY_SIZE,
     TAG = RESERVED + KEY_SIZE, ROOT_FRAME = TAG + KEY_SIZE,
-    SEED_INITIAL = 1, SEED_COUNTER = SEED_INITIAL + 40, SEED_FRAME = SEED_COUNTER + 8,
 };
 _Static_assert((int)ROOT_FRAME == (int)VAULT_BOOT_ROOT_FRAME_SIZE, "root frame length");
-_Static_assert((int)SEED_FRAME == (int)VAULT_BOOT_ENTROPY_FRAME_SIZE, "seed frame length");
 static const uint8_t root_magic[] = {'S', 'K', 'R', 'B', 4};
 
 static void encode_binding(const vault_root_binding *row, uint8_t wire[ROOT_FRAME])
@@ -84,7 +82,7 @@ steadkey_result root_binding_find_unique(vault_root_binding *out)
 {
     if (!out) return STEADKEY_ERR_INVALID_ARGUMENT;
     uint8_t wire[ROOT_FRAME], tag[KEY_SIZE];
-    steadkey_result rc = vault_read_boot_frame(VAULT_BOOT_ROOT_BINDING, wire, sizeof(wire));
+    steadkey_result rc = vault_read_boot_frame(wire, sizeof(wire));
     if (rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) rc = STEADKEY_ERR_ROOT_BINDING_NOT_FOUND;
     if (rc == STEADKEY_OK && !valid_shape(wire)) rc = STEADKEY_ERR_RECORD_FORMAT_INVALID;
     if (rc == STEADKEY_OK) rc = binding_tag(wire, tag);
@@ -103,33 +101,7 @@ steadkey_result root_binding_upsert(const vault_root_binding *row)
     uint8_t wire[ROOT_FRAME] = {0};
     encode_binding(row, wire);
     steadkey_result rc = valid_shape(wire) ? binding_tag(wire, wire + TAG) : STEADKEY_ERR_INVALID_ARGUMENT;
-    if (rc == STEADKEY_OK) rc = vault_write_boot_frame(VAULT_BOOT_ROOT_BINDING, wire, sizeof(wire));
-    mbedtls_platform_zeroize(wire, sizeof(wire));
-    return rc;
-}
-
-steadkey_result entropy_seed_counter_find_unique(entropy_seed_counter *out)
-{
-    if (!out) return STEADKEY_ERR_INVALID_ARGUMENT;
-    uint8_t wire[SEED_FRAME];
-    steadkey_result rc = vault_read_boot_frame(VAULT_BOOT_ENTROPY_SEED, wire, sizeof(wire));
-    if (rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) rc = STEADKEY_ERR_ENTROPY_SEED_COUNTER_NOT_FOUND;
-    if (rc == STEADKEY_OK && wire[0] != 1) rc = STEADKEY_ERR_RECORD_FORMAT_INVALID;
-    if (rc == STEADKEY_OK) {
-        memcpy(out->initial_material, wire + SEED_INITIAL, sizeof(out->initial_material));
-        memcpy(out->counter_be, wire + SEED_COUNTER, sizeof(out->counter_be));
-    }
-    mbedtls_platform_zeroize(wire, sizeof(wire));
-    return rc;
-}
-
-steadkey_result entropy_seed_counter_upsert(const entropy_seed_counter *state)
-{
-    if (!state) return STEADKEY_ERR_INVALID_ARGUMENT;
-    uint8_t wire[SEED_FRAME] = {1};
-    memcpy(wire + SEED_INITIAL, state->initial_material, sizeof(state->initial_material));
-    memcpy(wire + SEED_COUNTER, state->counter_be, sizeof(state->counter_be));
-    const steadkey_result rc = vault_write_boot_frame(VAULT_BOOT_ENTROPY_SEED, wire, sizeof(wire));
+    if (rc == STEADKEY_OK) rc = vault_write_boot_frame(wire, sizeof(wire));
     mbedtls_platform_zeroize(wire, sizeof(wire));
     return rc;
 }

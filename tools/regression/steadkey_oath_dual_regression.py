@@ -140,6 +140,10 @@ async def run(args, pin, password):
                     usb_find(usb, "Migration")
                     await web_find(board, capacity, "Migration")
                     await board.close_totp_view()
+                    usb_find(usb, "Migration")
+                    await web_unlock(board, password)
+                    await web_find(board, capacity, "Migration")
+                    await board.close_totp_view()
                     print("PASS PIN and independent USB/Web OATH unlock and RFC code on repair fixture")
                     return
                 if args.damaged_fixture:

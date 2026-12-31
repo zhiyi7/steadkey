@@ -7,7 +7,6 @@
 #include "hardware/regs/otp_data.h"
 #include "hardware/resets.h"
 #include "hardware/structs/trng.h"
-#include "../../platform/common/entropy_fallback.h"
 #include "hardware/sync.h"
 #include "hardware/watchdog.h"
 #include "pico/stdlib.h"
@@ -84,8 +83,9 @@ static bool trng_sample(unsigned source, uint32_t words[6])
     return valid;
 }
 
-steadkey_result platform_hardware_entropy(uint8_t output[32])
+steadkey_result platform_hardware_entropy(uint8_t output[32], unsigned *retries)
 {
+    (void)retries; /* TRNG has its own bounded oscillator and health-check loop. */
     unreset_block_wait(RESETS_RESET_TRNG_BITS);
     uint32_t first[6], next[6];
     unsigned accepted = 0;
@@ -105,8 +105,9 @@ steadkey_result platform_hardware_entropy(uint8_t output[32])
     }
     mbedtls_platform_zeroize(first, sizeof(first));
     mbedtls_platform_zeroize(next, sizeof(next));
-    return accepted == 2 || board_entropy_fallback_read(output, false, 0) == ESP_OK
-        ? STEADKEY_OK : STEADKEY_ERR_RANDOM_GENERATION_FAILED;
+    if (accepted == 2) return STEADKEY_OK;
+    mbedtls_platform_zeroize(output, 32);
+    return STEADKEY_ERR_RANDOM_GENERATION_FAILED;
 }
 
 void platform_report_startup(steadkey_startup_event event, long detail)

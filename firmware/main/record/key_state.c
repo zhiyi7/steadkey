@@ -12,6 +12,7 @@
 enum { HEADER = 24, LIMIT = 1024, INTENT = 72, MAX_FIELDS = 32,
        PRIMARY = 0, SECONDARY, JOURNAL };
 #define STATE(name) STEADKEY_RECORD_NS_STATE "/" name
+#define BACKUP(name) STEADKEY_RECORD_NS_STATE_BACKUP "/" name
 
 #define RESERVE_NAME "reserve.tmp"
 static bool write_reserve(size_t size)
@@ -35,8 +36,8 @@ void key_state_init_reserve(void)
 static const char *path(key_domain d, unsigned slot)
 {
     static const char *const paths[][3] = {
-        {STATE("pin_check"), STATE("pin_key_b"), STATE("pin_key_tx")},
-        {STATE("oath_check"), STATE("oath_key_b"), STATE("oath_key_tx")}
+        {STATE("pin_check"), BACKUP("pin_key_b"), STATE("pin_key_tx")},
+        {STATE("oath_check"), BACKUP("oath_key_b"), STATE("oath_key_tx")}
     };
     return paths[d - 1][slot];
 }
@@ -182,7 +183,7 @@ static steadkey_result io(key_domain d, unsigned slot, uint8_t *out, size_t *n,
     const char *name = path(d, slot);
     vault_item_key key = {0};
     steadkey_result rc = record_prepare_root_key(d == KEY_PIN ? STEADKEY_SCOPE_VAULT : STEADKEY_SCOPE_OATH,
-        name + sizeof(STEADKEY_RECORD_NS_STATE), &key);
+        strrchr(name, '/') + 1, &key);
     if (d == KEY_PIN && rc == STEADKEY_ERR_FIXED_RECORD_ROOT_UNAVAILABLE) rc = STEADKEY_ERR_PIN_ROOT_KEY_UNAVAILABLE;
     if (!rc && write) rc = vault_write_item(name, &key, write, length);
     if (!rc) rc = vault_read_item(name, &key, out, slot == JOURNAL ? INTENT + LIMIT : LIMIT, n);

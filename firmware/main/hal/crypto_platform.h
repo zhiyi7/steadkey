@@ -9,7 +9,8 @@ enum { ROOT_SOFTWARE = 0, ROOT_HARDWARE = 1, ROOT_NO_BLOCK = 255 };
 
 /* Stable six-byte board identity for Vault and OATH, not necessarily a MAC. */
 steadkey_result platform_device_id(uint8_t id[6]);
-steadkey_result platform_hardware_entropy(uint8_t output[32]);
+/* The seed and nonce callbacks share one retry budget per DRBG operation. */
+steadkey_result platform_hardware_entropy(uint8_t output[32], unsigned *retries);
 typedef struct { uint8_t slot; } platform_root_candidate;
 enum { PLATFORM_ROOT_MAX_CANDIDATES = 6 };
 

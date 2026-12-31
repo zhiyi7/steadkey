@@ -69,6 +69,34 @@ static void empty_file(const char *ns, const char *name)
     assert(raw_commit(ns, name, "", 0) == STEADKEY_OK);
 }
 
+static void check_separate_directories(const char *primary, const char *backup, size_t size)
+{
+    const vault_item_key key = {0};
+    uint8_t data[207] = {1}, copy[207];
+    assert(size <= sizeof(data));
+    assert(!vault_write_item(primary, &key, data, size));
+    assert(!vault_write_item(backup, &key, data, size));
+    assert(!lfs_unmount(&filesystem));
+    assert(!lfs_mount(&filesystem, &geometry));
+
+    lfs_file_t a, b;
+    char path[NATIVE_PATH_SIZE];
+    snprintf(path, sizeof(path), "/vault/%s", primary);
+    assert(!lfs_file_open(&filesystem, &a, path, LFS_O_RDONLY));
+    snprintf(path, sizeof(path), "/vault/%s", backup);
+    assert(!lfs_file_open(&filesystem, &b, path, LFS_O_RDONLY));
+    for (unsigned i = 0; i < 2; ++i)
+        for (unsigned j = 0; j < 2; ++j) assert(a.m.pair[i] != b.m.pair[j]);
+    assert(!lfs_file_close(&filesystem, &a));
+    assert(!lfs_file_close(&filesystem, &b));
+
+    size_t n;
+    assert(!vault_delete_item(primary));
+    assert(!vault_read_item(backup, &key, copy, sizeof(copy), &n));
+    assert(n == size && !memcmp(data, copy, size));
+    assert(!vault_delete_item(backup));
+}
+
 int main(void)
 {
     assert(steadkey_crypto_init() == STEADKEY_OK);
@@ -87,14 +115,12 @@ int main(void)
     struct lfs_info info;
 
     empty_file("state", "rootbind");
-    empty_file("state", "seed_counter");
     empty_file("a/totp", "account");
     empty_file("piv", "uncommitted-long-filename");
     empty_file("piv", "first");
     empty_file("piv", "second");
     const unsigned before = mutations;
-    assert(vault_read_boot_frame(VAULT_BOOT_ROOT_BINDING, data, sizeof(data)) == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
-    assert(vault_read_boot_frame(VAULT_BOOT_ENTROPY_SEED, data, VAULT_BOOT_ENTROPY_FRAME_SIZE) == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
+    assert(vault_read_boot_frame(data, sizeof(data)) == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
     assert(vault_read_item_proof("a/totp/account", &key, data, 16, 32) == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
     assert(vault_item_exists("piv/first") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
     assert(vault_read_item("piv/first", &key, data, sizeof(data), &n) == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND && !n);
@@ -132,6 +158,8 @@ int main(void)
     assert(vault_delete_namespace("piv") == STEADKEY_OK);
     assert(vault_delete_namespace("state") == STEADKEY_OK);
     assert(lfs_stat(&filesystem, "/vault/state", &info) == LFS_ERR_NOENT);
+    check_separate_directories("state/pin_check", "state_backup/pin_key_b", 207);
+    check_separate_directories("state/oath_check", "state_backup/oath_key_b", 146);
     /* More than one 4 KiB metadata pair, with the directory open during removal. */
     for (unsigned i = 0; i < 256; i++) {
         char name[16];

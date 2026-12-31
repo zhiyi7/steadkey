@@ -9,7 +9,8 @@
 #include <string.h>
 
 enum { VAULT_PATH_BYTES = 2 * VAULT_ITEM_NAME_BYTES + 2 };
-static const char *const fixed_namespaces[] = {STEADKEY_RECORD_NS_STATE, STEADKEY_RECORD_NS_SETTINGS, STEADKEY_RECORD_NS_PIV};
+static const char *const fixed_namespaces[] = {STEADKEY_RECORD_NS_STATE,
+    STEADKEY_RECORD_NS_STATE_BACKUP, STEADKEY_RECORD_NS_SETTINGS, STEADKEY_RECORD_NS_PIV};
 static const char *const banked_namespaces[] = {
     STEADKEY_RECORD_NS_PASSKEY, STEADKEY_RECORD_NS_PASSKEY_META, STEADKEY_RECORD_NS_LOGIN, STEADKEY_RECORD_NS_CARD, STEADKEY_RECORD_NS_NOTE, STEADKEY_RECORD_NS_SHORTCUT, STEADKEY_RECORD_NS_TOTP,
     STEADKEY_RECORD_NS_LOGIN_INDEX_WEB, STEADKEY_RECORD_NS_LOGIN_INDEX_ANDROID, STEADKEY_RECORD_NS_LOGIN_INDEX_IOS,
@@ -194,55 +195,24 @@ steadkey_result vault_write_item(const char *path, const vault_item_key *key,
     return rc;
 }
 
-static const char *boot_name(vault_boot_fixed_kind kind)
+steadkey_result vault_read_boot_frame(uint8_t *frame, size_t length)
 {
-    switch (kind) {
-        case VAULT_BOOT_ROOT_BINDING: return "rootbind";
-        case VAULT_BOOT_ENTROPY_SEED: return "seed_counter";
-        default: return NULL;
-    }
-}
-
-static size_t boot_size(vault_boot_fixed_kind kind)
-{
-    switch (kind) {
-        case VAULT_BOOT_ROOT_BINDING: return VAULT_BOOT_ROOT_FRAME_SIZE;
-        case VAULT_BOOT_ENTROPY_SEED: return VAULT_BOOT_ENTROPY_FRAME_SIZE;
-        default: return 0;
-    }
-}
-
-static steadkey_result read_fixed_frame(const char *name, uint8_t *frame, size_t length)
-{
+    if (!frame || length != VAULT_BOOT_ROOT_FRAME_SIZE) return STEADKEY_ERR_INVALID_ARGUMENT;
     steadkey_result rc = raw_prepare(false);
     if (rc != STEADKEY_OK) return rc;
     size_t actual = length;
-    rc = raw_read(STEADKEY_RECORD_NS_STATE, name, frame, &actual);
+    rc = raw_read(STEADKEY_RECORD_NS_STATE, "rootbind", frame, &actual);
     if (rc == STEADKEY_ERR_BUFFER_TOO_SMALL || (rc == STEADKEY_OK && actual != length))
         return STEADKEY_ERR_RECORD_FORMAT_INVALID;
     return rc;
 }
 
-steadkey_result vault_read_boot_frame(vault_boot_fixed_kind kind, uint8_t *frame, size_t length)
+steadkey_result vault_write_boot_frame(const uint8_t *frame, size_t length)
 {
-    const char *name = boot_name(kind);
-    if (!name || !frame || length != boot_size(kind)) return STEADKEY_ERR_INVALID_ARGUMENT;
-    return read_fixed_frame(name, frame, length);
-}
-
-steadkey_result vault_write_boot_frame(vault_boot_fixed_kind kind, const uint8_t *frame, size_t length)
-{
-    const char *name = boot_name(kind);
-    if (!name || !frame || length != boot_size(kind)) return STEADKEY_ERR_INVALID_ARGUMENT;
-    if (kind == VAULT_BOOT_ENTROPY_SEED) {
-        const steadkey_result rc = raw_prepare(true);
-        if (rc != STEADKEY_OK) return rc;
-        storage_changed(STEADKEY_RECORD_NS_STATE);
-        return raw_commit(STEADKEY_RECORD_NS_STATE, name, frame, length);
-    }
+    if (!frame || length != VAULT_BOOT_ROOT_FRAME_SIZE) return STEADKEY_ERR_INVALID_ARGUMENT;
     uint8_t scratch[VAULT_BOOT_ROOT_FRAME_SIZE];
     memcpy(scratch, frame, length);
-    const steadkey_result rc = write_verified(STEADKEY_RECORD_NS_STATE, name, scratch, length);
+    const steadkey_result rc = write_verified(STEADKEY_RECORD_NS_STATE, "rootbind", scratch, length);
     mbedtls_platform_zeroize(scratch, sizeof(scratch));
     return rc;
 }

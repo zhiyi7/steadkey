@@ -177,7 +177,11 @@ def check_openpgp(connection, _serial):
     require(bool(proto.send_apdu(0, 0xCA, 0, 0x6E)), "Missing OpenPGP application data")
     check_pgp_capabilities(proto)
     signature_count(proto)
-    print("PASS OpenPGP: SELECT, application data and signature counter (no PIN attempt)")
+    first = proto.send_apdu(0, 0x84, 0, 0, le=32)
+    second = proto.send_apdu(0, 0x84, 0, 0, le=32)
+    require(len(first) == len(second) == 32 and any(first) and any(second) and first != second,
+            "GET CHALLENGE failed to return fresh 32-byte values")
+    print("PASS OpenPGP: SELECT, application data, signature counter and GET CHALLENGE (no PIN attempt)")
 
 
 def exercise_oath(connection):

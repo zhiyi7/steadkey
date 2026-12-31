@@ -167,17 +167,15 @@ target_compile_definitions(steadkey_link_host PRIVATE STEADKEY_USB_WEB=1)
 target_include_directories(steadkey_link_host PRIVATE ../../../firmware/main ../private_protocol_host_stubs)
 target_compile_options(steadkey_link_host PRIVATE -Wall -Wextra -Werror -UNDEBUG)
 
-add_executable(steadkey_entropy_fallback_host entropy_fallback_test.c
-    ../../../firmware/platform/common/entropy_fallback.c)
-target_include_directories(steadkey_entropy_fallback_host PRIVATE
-    ../../../firmware/main ../../../firmware/platform/common include
-    "${TF_PSA_CRYPTO_SOURCE}/platform/include")
-target_link_libraries(steadkey_entropy_fallback_host PRIVATE tfpsacrypto)
+add_executable(steadkey_entropy_retry_host entropy_retry_test.c)
+target_include_directories(steadkey_entropy_retry_host PRIVATE
+    ../../../firmware/main ../../../firmware/boards/esp32-s3)
+target_compile_options(steadkey_entropy_retry_host PRIVATE -Wall -Wextra -Werror -UNDEBUG)
 
 get_property(native_tests DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(target IN LISTS native_tests)
     get_target_property(kind ${target} TYPE)
-    if(kind STREQUAL "EXECUTABLE" AND NOT target MATCHES "^steadkey_(entropy_fallback|button_gesture|card_crypto_ccid)_host$")
+    if(kind STREQUAL "EXECUTABLE" AND NOT target MATCHES "^steadkey_(entropy_retry|button_gesture|card_crypto_ccid)_host$")
         steadkey_test_trace_business(${target})
     endif()
 endforeach()

@@ -10,7 +10,7 @@ typedef enum {
  * Do not expose it from a protocol or use it to replace app-purpose keys. */
 typedef enum {
     STEADKEY_MAC_PIN_PREKEY,
-    STEADKEY_MAC_FIDO_PREFLIGHT, STEADKEY_MAC_FIDO_UV_PREFLIGHT, STEADKEY_MAC_ENTROPY_FALLBACK, STEADKEY_MAC_COUNT
+    STEADKEY_MAC_FIDO_PREFLIGHT, STEADKEY_MAC_FIDO_UV_PREFLIGHT, STEADKEY_MAC_COUNT
 } steadkey_mac_purpose;
 steadkey_result root_service_mac(steadkey_mac_purpose purpose, const void *data, size_t length, uint8_t out[KEY_SIZE]);
 steadkey_result root_service_named_record_key(steadkey_scope scope, const char *name, uint8_t out[KEY_SIZE]);

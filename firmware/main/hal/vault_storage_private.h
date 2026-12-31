@@ -14,9 +14,7 @@ steadkey_result vault_read_item_with_proof(const char *path, const vault_item_ke
 steadkey_result vault_read_item_proof(const char *path, const vault_item_key *proof_key,
     uint8_t *proof, size_t proof_length, size_t body_limit);
 
-/* Only the pre-root binding frame and entropy seed frame bypass normal
- * sealing. Bootstrap owns their format and validation. No arbitrary raw path API. */
-typedef enum { VAULT_BOOT_ROOT_BINDING, VAULT_BOOT_ENTROPY_SEED } vault_boot_fixed_kind;
-enum { VAULT_BOOT_ROOT_FRAME_SIZE = 237, VAULT_BOOT_ENTROPY_FRAME_SIZE = 49 };
-steadkey_result vault_read_boot_frame(vault_boot_fixed_kind kind, uint8_t *frame, size_t length);
-steadkey_result vault_write_boot_frame(vault_boot_fixed_kind kind, const uint8_t *frame, size_t length);
+/* Only the root binding bypasses normal sealing. Bootstrap validates its format. */
+enum { VAULT_BOOT_ROOT_FRAME_SIZE = 237 };
+steadkey_result vault_read_boot_frame(uint8_t *frame, size_t length);
+steadkey_result vault_write_boot_frame(const uint8_t *frame, size_t length);

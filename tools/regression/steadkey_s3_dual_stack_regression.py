@@ -115,6 +115,7 @@ async def ble_fido(peer):
 async def test_radio(buttons, pin, peer, serial):
     attempted_off = False
     async with management_session(buttons, pin, peer) as (board, _):
+        original_token = bytes(board.management)
         original_bonds = set((await named_call(board, "device.bonds.list"))[1])
         require(original_bonds, "Radio fixture must already be paired")
         with usb_fido(serial) as usb:
@@ -147,6 +148,8 @@ async def test_radio(buttons, pin, peer, serial):
         await link.connect_fido()
         require(1 in await link.command("fido", 4), "Reconnected existing BLE peer must respond to GetInfo")
     async with management_session(buttons, pin, peer) as (board, _):
+        require(board.management and bytes(board.management) != original_token,
+                "Expected a fresh management token after radio reseeding and PIN reauthorization")
         require(set((await named_call(board, "device.bonds.list"))[1]) == original_bonds,
                 "Wireless switch altered the paired devices")
     print("PASS wireless off/on, same open USB HID session, and same BLE bond after reconnect", flush=True)

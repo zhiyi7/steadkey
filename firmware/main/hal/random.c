@@ -13,11 +13,17 @@
 static mbedtls_hmac_drbg_context drbg;
 static bool initialized;
 static bool ready;
-static const uint8_t *supplement;
+typedef struct {
+    const uint8_t *supplement;
+    unsigned retries;
+} entropy_source;
+
+static entropy_source source;
 
 static int entropy(void *context, unsigned char *output, size_t length)
 {
-    (void)context;
+    entropy_source *state = context;
+    const uint8_t *supplement = state->supplement;
     static const char seed_label[] = "SteadKey DRBG seed v1";
     static const char nonce_label[] = "SteadKey DRBG init nonce v1";
     const char *label = length == 32 ? seed_label : nonce_label;
@@ -32,7 +38,7 @@ static int entropy(void *context, unsigned char *output, size_t length)
         memcpy(input + input_length, supplement, 32);
         input_length += 32;
     }
-    if (platform_hardware_entropy(input + label_length) == STEADKEY_OK &&
+    if (platform_hardware_entropy(input + label_length, &state->retries) == STEADKEY_OK &&
         steadkey_sha256(input, input_length, digest) == PSA_SUCCESS) {
         memcpy(output, digest, length);
         result = 0;
@@ -49,7 +55,7 @@ steadkey_result random_init(void)
     initialized = true;
     mbedtls_hmac_drbg_init(&drbg);
     ready = mbedtls_hmac_drbg_seed(&drbg, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
-                                   entropy, NULL, NULL, 0) == 0;
+                                   entropy, &source, NULL, 0) == 0;
     if (!ready) mbedtls_hmac_drbg_free(&drbg);
     return ready ? STEADKEY_OK : STEADKEY_ERR_RANDOM_GENERATION_FAILED;
 }
@@ -57,28 +63,31 @@ steadkey_result random_init(void)
 static steadkey_result generate(void *output, size_t length)
 {
     if (!initialized || !platform_random_lock_take()) return STEADKEY_ERR_STATE_CONFLICT;
+    source.retries = 0;
     bool ok = ready && mbedtls_hmac_drbg_random(&drbg, output, length) == 0;
+    platform_random_lock_release();
+    return ok ? STEADKEY_OK : STEADKEY_ERR_RANDOM_GENERATION_FAILED;
+}
+
+static steadkey_result reseed(const uint8_t *supplement)
+{
+    if (!initialized || !platform_random_lock_take()) return STEADKEY_ERR_STATE_CONFLICT;
+    source.retries = 0;
+    source.supplement = supplement;
+    bool ok = ready && mbedtls_hmac_drbg_reseed(&drbg, NULL, 0) == 0;
+    source.supplement = NULL;
     platform_random_lock_release();
     return ok ? STEADKEY_OK : STEADKEY_ERR_RANDOM_GENERATION_FAILED;
 }
 
 steadkey_result random_reseed_from_hardware(void)
 {
-    if (!initialized || !platform_random_lock_take()) return STEADKEY_ERR_STATE_CONFLICT;
-    bool ok = ready && mbedtls_hmac_drbg_reseed(&drbg, NULL, 0) == 0;
-    platform_random_lock_release();
-    return ok ? STEADKEY_OK : STEADKEY_ERR_RANDOM_GENERATION_FAILED;
+    return reseed(NULL);
 }
 
 steadkey_result random_reseed_with_supplement(const uint8_t input[32])
 {
-    if (!input) return STEADKEY_ERR_INVALID_ARGUMENT;
-    if (!initialized || !platform_random_lock_take()) return STEADKEY_ERR_STATE_CONFLICT;
-    supplement = input;
-    bool ok = ready && mbedtls_hmac_drbg_reseed(&drbg, NULL, 0) == 0;
-    supplement = NULL;
-    platform_random_lock_release();
-    return ok ? STEADKEY_OK : STEADKEY_ERR_RANDOM_GENERATION_FAILED;
+    return input ? reseed(input) : STEADKEY_ERR_INVALID_ARGUMENT;
 }
 
 steadkey_result random_bytes(void *output, size_t length)
