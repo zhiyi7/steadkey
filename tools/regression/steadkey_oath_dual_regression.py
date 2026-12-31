@@ -135,13 +135,15 @@ async def run(args, pin, password):
                       "The designated USB and BLE peers do not share the same OATH app")
                 same_device = True
                 if args.repair_fixture:
-                    # External fixture removes a PIN/OATH copy and faults only its repair write.
+                    # External fixture faults repair writes or returns DATA_CORRUPT on backup reads.
                     # Repeat after clearing the fault and rebooting to check persistent recovery.
+                    original = board.oath_id
                     usb_find(usb, "Migration")
                     await web_find(board, capacity, "Migration")
                     await board.close_totp_view()
                     usb_find(usb, "Migration")
                     await web_unlock(board, password)
+                    check(board.oath_id == original, "OATH identity changed on repeated single-copy unlock")
                     await web_find(board, capacity, "Migration")
                     await board.close_totp_view()
                     print("PASS PIN and independent USB/Web OATH unlock and RFC code on repair fixture")
@@ -203,7 +205,7 @@ def main():
     parser.add_argument("--quiet", action="store_true", help="Do not rely on diagnostic logs")
     fixtures = parser.add_mutually_exclusive_group()
     fixtures.add_argument("--repair-fixture", action="store_true",
-                          help="Check unlock and read on a preconfigured single-copy repair fault fixture")
+                          help="Check unlock and read on a preconfigured repair-write or backup-read fault fixture")
     fixtures.add_argument("--damaged-fixture", action="store_true",
                         help="Disposable board only: remove and reinstate the test password with one damaged OATH record")
     args = parser.parse_args()

@@ -32,6 +32,7 @@ static unsigned listings, inventories;
 static const char *fail_delete;
 static int fail_new;
 static const char *fail_write;
+static steadkey_result backup_read_error;
 static unsigned business_io, state_reads, random_calls;
 static bool fixed_random;
 
@@ -60,6 +61,7 @@ steadkey_result vault_read_item(const char *path, const vault_item_key *key, uin
 {
     if (path[1] == '/') ++business_io;
     if (!strcmp(path, "state/oath_check") || !strcmp(path, "state_backup/oath_key_b")) ++state_reads;
+    if (backup_read_error && !strcmp(path, "state_backup/oath_key_b")) return backup_read_error;
     const struct row *row = lookup(path);
     if (!row) return STEADKEY_ERR_VAULT_ITEM_NOT_FOUND;
     if (memcmp(key, &row->key, sizeof(*key))) return STEADKEY_ERR_VAULT_RECORD_AUTHENTICATION_FAILED;
@@ -570,6 +572,17 @@ static void test_key_states(void)
         assert(a->length == 146 && !memcmp(a->data, prefix, sizeof(prefix)));
         assert(a->data[13] == old.area && a->data[23] == 1 && a->data[24] == 128 && a->data[25] == 1);
         assert(!memcmp(a->data, b->data, a->length));
+        backup_read_error = STEADKEY_ERR_DATA_CORRUPT;
+        b->data[23]++;
+        assert(!oath_check_find_unique(&old));
+        assert(!oath_key_open(&old, &opened, true) && !memcmp(&legacy, &opened, sizeof(opened)));
+        assert(b->data[23] == 2); /* No repair write to unreadable storage. */
+        assert(oath_key_commit(&old, KEY_CHANGE, &opened) == STEADKEY_ERR_DATA_CORRUPT);
+        assert(!lookup("state/oath_key_tx"));
+        b->data[23]--;
+        backup_read_error = STEADKEY_ERR_IO_FAILURE;
+        assert(oath_check_find_unique(&old) == STEADKEY_ERR_IO_FAILURE);
+        backup_read_error = STEADKEY_OK;
         if (protected) {
             oath_forget_key();
             const unsigned before = random_calls;

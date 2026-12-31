@@ -51,7 +51,7 @@ typedef struct {
 typedef struct {
     uint8_t copies[2][LIMIT], tx[INTENT + LIMIT], scratch[INTENT + LIMIT];
     state source[2], target;
-    bool missing[2];
+    bool missing[2], backup_corrupt;
 } workspace;
 
 static void release(workspace *w)
@@ -235,6 +235,11 @@ static steadkey_result load(key_domain d, workspace *w, bool replay)
     for (unsigned i = 0; i < 2; ++i) {
         size_t n;
         steadkey_result rc = io(d, PRIMARY + i, w->copies[i], &n, NULL, 0);
+        /* Only a committed SKKS primary can serve reads with an unreadable backup. */
+        if (rc == STEADKEY_ERR_DATA_CORRUPT && i == SECONDARY && !replay && w->source[PRIMARY].generation) {
+            w->backup_corrupt = true;
+            continue;
+        }
         w->missing[i] = rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND;
         if (w->missing[i] || rc == STEADKEY_ERR_VAULT_RECORD_AUTHENTICATION_FAILED ||
             rc == STEADKEY_ERR_VAULT_ENVELOPE_FORMAT_INVALID) continue;
@@ -366,6 +371,7 @@ steadkey_result key_state_commit(key_domain d, key_operation op, const uint8_t *
     workspace *w = calloc(1, sizeof(*w));
     if (!w) return STEADKEY_ERR_NO_MEMORY;
     steadkey_result rc = load(d, w, false);
+    if (w->backup_corrupt) rc = STEADKEY_ERR_DATA_CORRUPT;
     if (op == KEY_INITIAL) {
         if (!rc) rc = STEADKEY_ERR_ALREADY_EXISTS;
         else if (rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) rc = STEADKEY_OK;
@@ -389,7 +395,7 @@ steadkey_result key_state_open(key_domain d, const uint8_t *c, const uint8_t kek
     if (!rc && s->generation) {
         rc = envelope(s, kek, dek, false);
         /* The verified copy is committed. Repair is optional and retried on the next writable open. */
-        if (!rc && writable && (!w->source[0].bytes || !w->source[1].bytes))
+        if (!rc && writable && !w->backup_corrupt && (!w->source[0].bytes || !w->source[1].bytes))
             (void)put(d, w->source[0].bytes ? SECONDARY : PRIMARY, s->bytes, s->length, w);
     } else if (!rc) {
         if (legacy_key) rc = legacy_key(c, dek);
