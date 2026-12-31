@@ -117,7 +117,29 @@ static steadkey_result raw_delete_namespace(const char *ns)
 
 typedef struct storage_page storage_page;
 static steadkey_result raw_list(const char *ns, storage_page *page);
+static steadkey_result raw_load_frame(const char *ns, const char *name, size_t overhead,
+    size_t limit, uint8_t **out, size_t *length);
 #include "../../platform/common/vault_storage_impl.inc"
+
+/* NVS has a length-query API rather than a file handle. Keep the identical
+ * bounds and exact-read checks in the host backend. */
+static steadkey_result raw_load_frame(const char *ns, const char *name, size_t overhead,
+    size_t limit, uint8_t **out, size_t *length)
+{
+    size_t size = 0;
+    steadkey_result rc = raw_read(ns, name, NULL, &size);
+    if (rc == STEADKEY_OK) rc = validate_frame_size(size, overhead, limit);
+    if (rc != STEADKEY_OK) return rc;
+    uint8_t *frame = malloc(size);
+    if (!frame) return STEADKEY_ERR_NO_MEMORY;
+    size_t actual = size;
+    rc = raw_read(ns, name, frame, &actual);
+    if (rc == STEADKEY_OK && actual != size) rc = STEADKEY_ERR_VAULT_READ_LENGTH_MISMATCH;
+    if (rc != STEADKEY_OK) { free(frame); return rc; }
+    *out = frame;
+    *length = size;
+    return STEADKEY_OK;
+}
 
 static steadkey_result raw_list(const char *ns, storage_page *page)
 {

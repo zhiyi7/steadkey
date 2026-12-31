@@ -211,6 +211,10 @@ def exercise_oath(connection):
         names = oath_ids(oath)  # Same-card reselect must retain a valid unlock.
         require(names == before | {original_id}, "Wrong OATH account list after reselect")
         require(oath.calculate_code(credential, 59).value == "94287082", "RFC 6238 code mismatch")
+        bulk = oath.calculate_all(59)
+        require({item.id for item in bulk} == names, "OATH authenticated batch changed credential set")
+        require(next((code.value for item, code in bulk.items() if item.id == original_id and code is not None), None)
+                == "94287082", "OATH batch and single reads disagree")
         require(oath.rename_credential(original_id, renamed, TEST_ISSUER) == new_id, "OATH rename ID")
         require(oath_ids(oath) == before | {new_id}, "OATH rename did not replace the original name")
         ManagementSession(connection)

@@ -88,27 +88,56 @@ static bool uncommitted_file(const struct lfs_info *info)
     return info->type == LFS_TYPE_REG && info->size == 0;
 }
 
-static steadkey_result raw_read(const char *ns, const char *name, void *out, size_t *length)
+/* Open an existing regular file once; the native handle carries its size.
+ * Zero-byte placeholders are invisible until the first content commit. */
+static steadkey_result raw_open_read(const char *ns, const char *name, lfs_file_t *file, size_t *size)
 {
     char path[NATIVE_PATH_SIZE];
     native_path(ns, name, path);
-    struct lfs_info info;
-    int rc = lfs_stat(&filesystem, path, &info);
+    int rc = lfs_file_open(&filesystem, file, path, LFS_O_RDONLY);
     if (rc) return lfs_result(rc);
-    if (info.type != LFS_TYPE_REG) return STEADKEY_ERR_VAULT_NATIVE_OBJECT_TYPE_MISMATCH;
-    if (uncommitted_file(&info)) return STEADKEY_ERR_VAULT_ITEM_NOT_FOUND;
-    const size_t capacity = *length;
-    *length = info.size;
-    if (!out) return STEADKEY_OK;
-    if (capacity < info.size) return STEADKEY_ERR_BUFFER_TOO_SMALL;
-    lfs_file_t file;
-    rc = lfs_file_open(&filesystem, &file, path, LFS_O_RDONLY);
-    if (rc) return lfs_result(rc);
-    const lfs_ssize_t actual = lfs_file_read(&filesystem, &file, out, info.size);
-    rc = lfs_file_close(&filesystem, &file);
+    const lfs_soff_t length = lfs_file_size(&filesystem, file);
+    if (length <= 0) {
+        (void)lfs_file_close(&filesystem, file);
+        return length == 0 ? STEADKEY_ERR_VAULT_ITEM_NOT_FOUND : lfs_result(length);
+    }
+    *size = (size_t)length;
+    return STEADKEY_OK;
+}
+
+static steadkey_result raw_read_close(lfs_file_t *file, void *out, size_t size)
+{
+    const lfs_ssize_t actual = lfs_file_read(&filesystem, file, out, size);
+    const int rc = lfs_file_close(&filesystem, file);
     if (actual < 0) return lfs_result((int)actual);
     if (rc) return lfs_result(rc);
-    return (lfs_size_t)actual == info.size ? STEADKEY_OK : STEADKEY_ERR_VAULT_READ_LENGTH_MISMATCH;
+    return (size_t)actual == size ? STEADKEY_OK : STEADKEY_ERR_VAULT_READ_LENGTH_MISMATCH;
+}
+
+static steadkey_result raw_read(const char *ns, const char *name, void *out, size_t *length)
+{
+    if (!out) {
+        char path[NATIVE_PATH_SIZE];
+        native_path(ns, name, path);
+        struct lfs_info info;
+        const int rc = lfs_stat(&filesystem, path, &info);
+        if (rc) return lfs_result(rc);
+        if (info.type != LFS_TYPE_REG) return STEADKEY_ERR_VAULT_NATIVE_OBJECT_TYPE_MISMATCH;
+        if (uncommitted_file(&info)) return STEADKEY_ERR_VAULT_ITEM_NOT_FOUND;
+        *length = info.size;
+        return STEADKEY_OK;
+    }
+    lfs_file_t file;
+    size_t size;
+    steadkey_result rc = raw_open_read(ns, name, &file, &size);
+    if (rc != STEADKEY_OK) return rc;
+    const size_t capacity = *length;
+    *length = size;
+    if (capacity < size) {
+        (void)lfs_file_close(&filesystem, &file);
+        return STEADKEY_ERR_BUFFER_TOO_SMALL;
+    }
+    return raw_read_close(&file, out, size);
 }
 
 static steadkey_result raw_commit(const char *ns, const char *name, const void *data, size_t length)
@@ -188,7 +217,30 @@ static steadkey_result raw_delete_namespace(const char *ns)
 
 typedef struct storage_page storage_page;
 static steadkey_result raw_list(const char *ns, storage_page *page);
+static steadkey_result raw_load_frame(const char *ns, const char *name, size_t overhead,
+    size_t limit, uint8_t **out, size_t *length);
 #include "vault_storage_impl.inc"
+
+static steadkey_result raw_load_frame(const char *ns, const char *name, size_t overhead,
+    size_t limit, uint8_t **out, size_t *length)
+{
+    lfs_file_t file;
+    size_t size;
+    steadkey_result rc = raw_open_read(ns, name, &file, &size);
+    if (rc != STEADKEY_OK) return rc;
+    rc = validate_frame_size(size, overhead, limit);
+    uint8_t *frame = rc == STEADKEY_OK ? malloc(size) : NULL;
+    if (rc == STEADKEY_OK && !frame) rc = STEADKEY_ERR_NO_MEMORY;
+    if (rc != STEADKEY_OK) {
+        (void)lfs_file_close(&filesystem, &file);
+        return rc;
+    }
+    rc = raw_read_close(&file, frame, size);
+    if (rc != STEADKEY_OK) { free(frame); return rc; }
+    *out = frame;
+    *length = size;
+    return STEADKEY_OK;
+}
 
 steadkey_result vault_erase_all(void)
 {

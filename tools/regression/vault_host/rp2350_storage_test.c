@@ -197,6 +197,23 @@ int main(void)
     assert(vault_write_item("piv/second", &key, value, sizeof(value)) == STEADKEY_OK);
     assert(vault_read_item("piv/second", &key, data, sizeof(data), &n) == STEADKEY_OK);
     assert(n == sizeof(value) && !memcmp(data, value, n));
+    /* Opening once must not weaken size validation or disclose unauthenticated sizes. */
+    const vault_item_key wrong_key = {.bytes = {1}};
+    assert(vault_read_item_limited("piv/second", &key, NULL, 0, sizeof(value), &n) == STEADKEY_OK);
+    assert(n == sizeof(value));
+    assert(vault_read_item_limited("piv/second", &key, NULL, 0, sizeof(value)-1, &n) == STEADKEY_ERR_RECORD_FORMAT_INVALID && !n);
+    assert(vault_read_item_limited("piv/second", &wrong_key, NULL, 0, sizeof(value), &n) == STEADKEY_ERR_VAULT_RECORD_AUTHENTICATION_FAILED && !n);
+    data[0] = 0x9a;
+    assert(vault_read_item_limited("piv/second", &key, data, 1, sizeof(value), &n) == STEADKEY_ERR_BUFFER_TOO_SMALL);
+    assert(n == sizeof(value) && data[0] == 0x9a);
+    assert(vault_read_item_limited("piv/second", &wrong_key, data, 1, sizeof(value), &n) == STEADKEY_ERR_VAULT_RECORD_AUTHENTICATION_FAILED);
+    assert(!n && data[0] == 0x9a);
+    uint8_t *owned = NULL;
+    assert(vault_load_item("piv/second", &key, sizeof(value), &owned, &n) == STEADKEY_OK);
+    assert(n == sizeof(value) && !memcmp(owned, value, n));
+    mbedtls_platform_zeroize(owned, n); free(owned);
+    assert(vault_load_item("piv/second", &wrong_key, sizeof(value), &owned, &n) == STEADKEY_ERR_VAULT_RECORD_AUTHENTICATION_FAILED);
+    assert(!n && !owned);
     assert(vault_count_namespace("piv", &count) == STEADKEY_OK && count == 1);
     cursor = (vault_namespace_cursor){0};
     assert(vault_list_namespace("piv", &cursor, &item, 1, &n) == STEADKEY_OK && n == 1);
@@ -213,6 +230,7 @@ int main(void)
     assert(vault_delete_item("piv/short") == STEADKEY_OK);
     assert(lfs_mkdir(&filesystem, "/vault/piv/subdir") == 0);
     assert(vault_item_exists("piv/subdir") == STEADKEY_ERR_VAULT_NATIVE_OBJECT_TYPE_MISMATCH);
+    assert(vault_read_item("piv/subdir", &key, data, sizeof(data), &n) == STEADKEY_ERR_VAULT_NATIVE_OBJECT_TYPE_MISMATCH && !n);
     assert(vault_count_namespace("piv", &count) == STEADKEY_ERR_VAULT_NATIVE_OBJECT_TYPE_MISMATCH);
     assert(vault_delete_namespace("piv") == STEADKEY_ERR_NAMESPACE_NOT_EMPTY);
     assert(lfs_remove(&filesystem, "/vault/piv/subdir") == 0);

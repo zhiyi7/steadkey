@@ -113,6 +113,14 @@ static uint32_t storage_crc(const uint8_t *bytes, size_t length)
     return ~crc;
 }
 
+/* Raw sizes are untrusted until authentication. Enforce the physical and
+ * record-format bounds before allocating a frame; callers authenticate it. */
+static steadkey_result validate_frame_size(size_t size, size_t overhead, size_t limit)
+{
+    if (size <= overhead || size > RAW_RECORD_MAX) return STEADKEY_ERR_VAULT_ENVELOPE_FORMAT_INVALID;
+    return size - overhead > limit ? STEADKEY_ERR_RECORD_FORMAT_INVALID : STEADKEY_OK;
+}
+
 static steadkey_result read_item(const char *path, const vault_item_key *key,
     uint8_t *plaintext, size_t capacity, size_t limit, uint8_t **owned, size_t *length)
 {
@@ -123,16 +131,10 @@ static steadkey_result read_item(const char *path, const vault_item_key *key,
     steadkey_result rc = raw_prepare(false);
     if (rc != STEADKEY_OK) return rc;
     size_t size = 0;
-    rc = raw_read(ns, name, NULL, &size);
+    uint8_t *sealed = NULL;
+    rc = raw_load_frame(ns, name, SEAL_OVERHEAD, limit, &sealed, &size);
     if (rc != STEADKEY_OK) return rc;
-    if (size <= SEAL_OVERHEAD || size > RAW_RECORD_MAX) return STEADKEY_ERR_VAULT_ENVELOPE_FORMAT_INVALID;
     const size_t plain_size = size - SEAL_OVERHEAD;
-    if (plain_size > limit) return STEADKEY_ERR_RECORD_FORMAT_INVALID;
-    uint8_t *sealed = malloc(size);
-    if (!sealed) return STEADKEY_ERR_NO_MEMORY;
-    size_t actual = size;
-    rc = raw_read(ns, name, sealed, &actual);
-    if (rc == STEADKEY_OK && actual != size) rc = STEADKEY_ERR_VAULT_READ_LENGTH_MISMATCH;
     if (rc == STEADKEY_OK) {
         const bool insufficient = plaintext && capacity < plain_size;
         /* PSA supports overlapping input/output. Keep nonce and payload
@@ -293,24 +295,23 @@ static steadkey_result open_with_proof(const char *path, const vault_item_key *k
      * the same authenticated frame through the caller's membership check. */
     const size_t overhead = proof_length + 2 * SEAL_OVERHEAD;
     size_t size = 0;
-    if (body_limit <= 1024) size = body_limit + overhead;
-    else {
-        rc = raw_read(ns, name, NULL, &size);
+    uint8_t *frame = NULL;
+    if (body_limit <= 1024) {
+        size = body_limit + overhead;
+        frame = malloc(size);
+        if (!frame) return STEADKEY_ERR_NO_MEMORY;
+        size_t actual = size;
+        rc = raw_read(ns, name, frame, &actual);
+        if (rc == STEADKEY_ERR_BUFFER_TOO_SMALL) rc = STEADKEY_ERR_RECORD_FORMAT_INVALID;
+        if (rc == STEADKEY_OK && actual > size) rc = STEADKEY_ERR_VAULT_READ_LENGTH_MISMATCH;
+        if (rc == STEADKEY_OK) rc = validate_frame_size(actual, overhead, body_limit);
+        if (rc != STEADKEY_OK) { free(frame); return rc; }
+        size = actual;
+    } else {
+        rc = raw_load_frame(ns, name, overhead, body_limit, &frame, &size);
+        if (rc == STEADKEY_ERR_BUFFER_TOO_SMALL) rc = STEADKEY_ERR_RECORD_FORMAT_INVALID;
         if (rc != STEADKEY_OK) return rc;
-        if (size <= overhead || size > RAW_RECORD_MAX) return STEADKEY_ERR_VAULT_ENVELOPE_FORMAT_INVALID;
-        if (size - overhead > body_limit) return STEADKEY_ERR_RECORD_FORMAT_INVALID;
     }
-    uint8_t *frame = malloc(size);
-    if (!frame) return STEADKEY_ERR_NO_MEMORY;
-    size_t actual = size;
-    rc = raw_read(ns, name, frame, &actual);
-    if (rc == STEADKEY_ERR_BUFFER_TOO_SMALL) rc = STEADKEY_ERR_RECORD_FORMAT_INVALID;
-    if (rc == STEADKEY_OK && (actual > size || (body_limit > 1024 && actual != size)))
-        rc = STEADKEY_ERR_VAULT_READ_LENGTH_MISMATCH;
-    if (rc == STEADKEY_OK && (actual <= overhead || actual > RAW_RECORD_MAX))
-        rc = STEADKEY_ERR_VAULT_ENVELOPE_FORMAT_INVALID;
-    if (rc != STEADKEY_OK) { free(frame); return rc; }
-    size = actual;
     const size_t body_size = size - proof_length - SEAL_OVERHEAD;
     const size_t plain_size = body_size - SEAL_OVERHEAD;
     if (rc == STEADKEY_OK) {
