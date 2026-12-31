@@ -877,19 +877,29 @@ static void test_pin_states(void)
         assert(!memcmp(first.bytes, second.bytes, 32));
     }
     const uint8_t next_pin[64] = "2222";
-    assert(!setenv("STEADKEY_TEST_FAIL_WRITE", "vault-nvs-7374617465/pin_key_tx", 1));
+    fido_config_data policy;
+    assert(!fido_read_config(&policy));
+    policy.force_pin_change = true;
+    assert(!fido_config_upsert(&policy));
+    assert(!setenv("STEADKEY_TEST_FAIL_WRITE", "vault-nvs-73746174655f62/pin_key_b", 1));
     assert(pin_vault_change(&pin, next_pin) == STEADKEY_ERR_VAULT_BACKEND_OPERATION_FAILED);
     assert(vault_item_exists("state/pin_tmp_a") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
     assert(vault_item_exists("state/pin_tmp_b") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
-    assert(!setenv("STEADKEY_TEST_FAIL_WRITE", "vault-nvs-73746174655f62/pin_key_b", 1));
-    assert(pin_vault_change(&pin, next_pin) == STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS);
-    assert(!vault_item_exists("state/pin_key_tx") && !pin_vault_is_unlocked());
+    assert(!pin_vault_unlock(&pin, &result) && result.state == PIN_VERIFY_MATCH);
+    assert(!setenv("STEADKEY_TEST_FAIL_WRITE", "vault-nvs-7374617465/pin_check", 1));
+    assert(pin_vault_change(&pin, next_pin) == STEADKEY_ERR_VAULT_BACKEND_OPERATION_FAILED);
+    assert(!pin_vault_is_unlocked());
     assert(!unsetenv("STEADKEY_TEST_FAIL_WRITE"));
     assert(!pin_vault_resume_change());
     pin_input_material next;
     assert(!steadkey_sha256(next_pin, 4, hash));
     memcpy(next.bytes, hash, sizeof(next.bytes));
+    assert(!pin_vault_unlock(&pin, &result) && result.state == PIN_VERIFY_WRONG);
+    assert(!pin_vault_unlock(&next, &result) && result.state == PIN_VERIFY_MATCH);
+    assert(!pin_vault_copy_key(&first, NULL) && !memcmp(first.bytes, second.bytes, 32));
+    assert(!fido_read_config(&policy) && policy.force_pin_change);
     assert(!pin_vault_change(&next, (const uint8_t[64]){"1111"}));
+    assert(!fido_read_config(&policy) && !policy.force_pin_change);
     vault_item_key outer;
     assert(!root_service_named_record_key(STEADKEY_SCOPE_VAULT, "pin_check", outer.bytes));
     uint8_t state[1024];
@@ -1610,9 +1620,9 @@ static void run_ctap_ppuat_test(void)
     assert(pin_retry_upsert(&old_retry) == STEADKEY_OK);
     assert(setenv("STEADKEY_TEST_FAIL_ERASE", "pin_retry", 1) == 0);
     assert(pin_v2_set_or_change(&usb, "1111", "2222") != 0);
-    assert(!vault_item_exists("state/pin_key_tx"));
-    assert(pin_vault_resume_change() != STEADKEY_OK);
+    /* Retry cleanup failed before publication. The old PIN still authorizes a retry. */
     assert(unsetenv("STEADKEY_TEST_FAIL_ERASE") == 0);
+    assert(!pin_v2_set_or_change(&usb, "1111", "2222"));
     assert(!pin_vault_resume_change() && !pin_vault_resume_change());
     pin_retry_state stale_retry;
     assert(pin_retry_find_unique(&stale_retry) == STEADKEY_ERR_PIN_RETRY_RECORD_NOT_FOUND);

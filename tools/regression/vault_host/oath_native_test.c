@@ -103,7 +103,7 @@ steadkey_result vault_write_item(const char *path, const vault_item_key *key, co
 {
     if (fail_write && !strcmp(path, fail_write)) return STEADKEY_ERR_IO_FAILURE;
     if (path[1] == '/') ++business_io;
-    if (fail_new == 1 && strstr(path, "/oath_key_tx")) return STEADKEY_ERR_IO_FAILURE;
+    if (fail_new == 1 && !strcmp(path, "state_b/oath_key_b")) return STEADKEY_ERR_IO_FAILURE;
     struct row *row = lookup(path);
     if (!row)
         for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i)
@@ -114,7 +114,7 @@ steadkey_result vault_write_item(const char *path, const vault_item_key *key, co
     row->length = size;
     row->key = *key;
     memcpy(row->data, data, size);
-    if (fail_new == 2 && strstr(path, "/oath_key_tx")) return STEADKEY_ERR_IO_FAILURE;
+    if (fail_new == 2 && !strcmp(path, "state_b/oath_key_b")) return STEADKEY_ERR_IO_FAILURE;
     return STEADKEY_OK;
 }
 
@@ -486,21 +486,22 @@ static void web_write_then_usb_touch(void)
     for (size_t i = 0; i < 17; ++i) assert(oath_remove(false, &ids[i], NULL, 0) == STEADKEY_OK);
 }
 
-/* Interrupt after intent, after secondary and immediately before cleanup. */
-static void interrupted_change(bool authorized, const uint8_t *new_access, const char *stop)
+/* Lose the second write. Reopening must select the new credential before repair. */
+static void interrupted_change(bool authorized, const uint8_t *new_access)
 {
-    if (strstr(stop, "_tx")) fail_delete = stop;
-    else fail_write = stop;
+    fail_write = "state/oath_check";
     struct row original = *lookup("state/oath_check");
     assert(oath_set_access(authorized, new_access) == STEADKEY_ERR_IO_FAILURE);
-    assert(oath_access(NULL, NULL, NULL) == STEADKEY_ERR_OATH_CHANGE_IN_PROGRESS);
-    assert(lookup("state/oath_key_tx"));
     assert(!lookup("state/oathchgold") && !lookup("state/oathchgnew"));
-    fail_write = fail_delete = NULL;
+    fail_write = NULL;
     usb_ccid_oath_reset();
     steadkey_oath_web_clear();
-    assert(oath_bootstrap() == STEADKEY_OK);
-    assert(!oath_bootstrap() && !lookup("state/oath_key_tx"));
+    assert(!oath_bootstrap() && !oath_bootstrap());
+    bool locked;
+    uint8_t access[16];
+    assert(!oath_access(&locked, NULL, access) && locked == (new_access != NULL));
+    if (locked) assert(!memcmp(access, new_access, sizeof(access)));
+    assert(!oath_prepare_session());
     struct row *current = lookup("state/oath_check");
     assert(!memcmp(current->data, lookup("state_b/oath_key_b")->data, current->length));
     assert(!memcmp(current->data + 28, original.data + 28, 16));
@@ -511,14 +512,12 @@ static void interrupted_change(bool authorized, const uint8_t *new_access, const
     assert(oath_count(&count) == STEADKEY_OK && count == 1);
 }
 
-/* Frozen SKTX v1 containing SKKS v1. Host GCM uses XOR with the zero test KEK
+/* Frozen SKKS v1. Host GCM uses XOR with the zero test KEK
  * and a zero tag. Each RNG call starts at 01. No production encoder builds this fixture. */
 static void test_key_wire(void)
 {
-    static const uint8_t golden[218] = {
-        'S','K','T','X', 1,2,1,0, 0,0,0,218,
-        1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
-        [72] = 'S','K','K','S', 1,0,0,24, 0,0,0,146, 2,'a',0,0,
+    static const uint8_t golden[146] = {
+        'S','K','K','S', 1,0,0,24, 0,0,0,146, 2,'a',0,0,
         0,0,0,0,0,0,0,1,
         0x80,1,0,16, 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,
         0x80,2,0,19, 1,'a',0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
@@ -531,34 +530,26 @@ static void test_key_wire(void)
     vault_item_key dek;
     assert(!oath_reset());
     fixed_random = true;
-    fail_write = "state_b/oath_key_b";
-    assert(key_state_commit(KEY_OATH, KEY_INITIAL, credential, kek, &dek, NULL) == STEADKEY_ERR_IO_FAILURE);
+    assert(!key_state_commit(KEY_OATH, KEY_INITIAL, credential, kek, &dek));
     fixed_random = false;
-    fail_write = NULL;
-    struct row *tx = lookup("state/oath_key_tx");
-    assert(tx && tx->length == sizeof(golden) && !memcmp(tx->data, golden, sizeof(golden)));
-    fault_path = "state_b/oath_key_b";
-    read_error = STEADKEY_ERR_DATA_CORRUPT;
-    assert(key_state_resume(KEY_OATH, NULL) == STEADKEY_ERR_DATA_CORRUPT);
-    assert(lookup("state/oath_key_tx"));
-    assert(!key_state_resume(KEY_OATH, NULL));
-    struct row *a = lookup("state/oath_check");
-    assert(a && a->length == 146 && !memcmp(a->data, golden + 72, 146));
+    struct row *a = lookup("state/oath_check"), *b = lookup("state_b/oath_key_b");
+    assert(a && a->length == sizeof(golden) && !memcmp(a->data, golden, sizeof(golden)));
+    assert(b && b->length == sizeof(golden) && !memcmp(b->data, golden, sizeof(golden)));
     assert(!oath_reset());
 }
 
-static void test_pending_initial_and_restore(void)
+static void test_interrupted_initial_and_restore(void)
 {
     for (unsigned restore = 0; restore <= 1; ++restore) {
-        const uint32_t before = oath_epoch();
-        fail_write = "state_b/oath_key_b";
+        fail_write = "state/oath_check";
         assert((restore ? oath_restore_key(true) : oath_prepare_session()) == STEADKEY_ERR_IO_FAILURE);
-        assert(oath_epoch() != before && lookup("state/oath_key_tx"));
-        assert(oath_prepare_session() == STEADKEY_ERR_OATH_CHANGE_IN_PROGRESS);
         fail_write = NULL;
-        assert(!oath_bootstrap() && !lookup("state/oath_key_tx"));
-        state_reads = 0;
-        assert(!oath_prepare_session() && state_reads == 4);
+        assert(!oath_bootstrap());
+        struct row *b = lookup("state_b/oath_key_b");
+        assert(b && b->data[23] == restore + 1);
+        assert(!oath_prepare_session());
+        struct row *a = lookup("state/oath_check");
+        assert(a && a->length == b->length && !memcmp(a->data, b->data, a->length));
     }
 }
 
@@ -574,6 +565,10 @@ static void test_key_states(void)
         assert(!lookup("state_b/oath_key_b"));
         vault_item_key legacy, opened;
         assert(!totp_prepare_key(protected ? old.access_key : NULL, &legacy));
+        fail_write = "state/oath_check";
+        assert(oath_key_open(&old, &opened, true) == STEADKEY_ERR_IO_FAILURE);
+        fail_write = NULL;
+        assert(!oath_bootstrap() && !oath_check_find_unique(&old));
         assert(!oath_key_open(&old, &opened, true) && !memcmp(&legacy, &opened, sizeof(opened)));
         struct row *a = lookup("state/oath_check"), *b = lookup("state_b/oath_key_b");
         static const uint8_t prefix[] = {'S','K','K','S',1,0,0,24,0,0,0,146,2};
@@ -588,7 +583,6 @@ static void test_key_states(void)
             assert(!oath_check_find_unique(&old));
             fault_path = damaged->path;
             assert(oath_key_commit(&old, KEY_CHANGE, &opened) == STEADKEY_ERR_DATA_CORRUPT);
-            assert(!lookup("state/oath_key_tx"));
             fail_write = fault_path = damaged->path;
             assert(!oath_key_open(&old, &opened, true) && !memcmp(&legacy, &opened, sizeof(opened)));
             assert(damaged->data[23] == 2);
@@ -626,9 +620,15 @@ static void test_key_states(void)
         a->data[4]++;
         assert(oath_check_find_unique(&old) == STEADKEY_ERR_CRYPTO_OPERATION_UNSUPPORTED);
         a->data[4]--;
-        a->data[23]++;
+        a->data[23] += 2;
         assert(oath_check_find_unique(&old) == STEADKEY_ERR_RECORD_BINDING_MISMATCH);
         a->data[23]--;
+        assert(!oath_key_open(&old, &opened, false) && b->data[23] == 1);
+        fail_write = "state_b/oath_key_b";
+        assert(oath_key_commit(&old, KEY_CHANGE, &opened) == STEADKEY_ERR_IO_FAILURE);
+        fail_write = NULL;
+        assert(a->data[23] == 2 && b->data[23] == 1);
+        assert(!oath_key_open(&old, &opened, true) && b->data[23] == 2);
         a->data[28] ^= 1;
         assert(oath_check_find_unique(&old) == STEADKEY_ERR_RECORD_BINDING_MISMATCH);
         a->data[28] ^= 1;
@@ -706,7 +706,7 @@ int main(void)
     assert(!lookup("state/oath_tmp_a") && !lookup("state/oath_tmp_b"));
     assert(oath_prepare_session() == STEADKEY_OK);
     fail_new = 0;
-    interrupted_change(false, first, "state_b/oath_key_b");
+    interrupted_change(false, first);
     assert(lookup(path) && !memcmp(&lookup(path)->key, &first_mode, sizeof(first_mode)));
     assert(oath_find(false, &key, NULL, 0, NULL, &entry) == STEADKEY_ERR_OATH_AUTHORIZATION_REQUIRED);
     assert(oath_set_access(false, second) == STEADKEY_ERR_OATH_AUTHORIZATION_REQUIRED);
@@ -715,7 +715,7 @@ int main(void)
     broken->key.bytes[0] ^= 1;
     assert(!oath_set_access(true, second));
     assert(!oath_set_access(true, NULL));
-    assert(oath_epoch() != before && !lookup("state/oath_key_tx"));
+    assert(oath_epoch() != before);
     assert(oath_find(false, &key, NULL, 0, NULL, &entry) != STEADKEY_OK);
     broken->key.bytes[0] ^= 1;
     broken->data[0] ^= 1;
@@ -772,7 +772,7 @@ int main(void)
         assert(apdu(2, 0, account, 3, response, &response_size) == 0x6982);
     }
 
-    interrupted_change(true, second, "state/oath_check");
+    interrupted_change(true, second);
     authorize_usb_and_list(second, name, sizeof(name) - 1);
     authorize_web_and_list(second, &key);
     uint8_t read_access[16];
@@ -783,7 +783,7 @@ int main(void)
     assert(oath_find(true, NULL, name, sizeof(name) - 1, NULL, &entry) == STEADKEY_OK);
     assert(entry.seed_length == 2 && entry.seed[1] == 0xcd && entry.period_seconds == 45);
 
-    interrupted_change(true, NULL, "state/oath_key_tx");
+    interrupted_change(true, NULL);
     assert(oath_access(&locked, &each, NULL) == STEADKEY_OK && !locked);
     assert(!memcmp(id.bytes, each.bytes, sizeof(id.bytes)));
     assert(oath_find(false, &key, NULL, 0, NULL, &entry) == STEADKEY_OK);
@@ -815,7 +815,7 @@ int main(void)
     assert(memcmp(id.bytes, each.bytes, sizeof(id.bytes)));
     fail_new = 2;
     assert(oath_set_access(true, first) == STEADKEY_ERR_IO_FAILURE);
-    assert(lookup("state/oath_key_tx"));
+    assert(lookup("state_b/oath_key_b") && !lookup("state/oath_check"));
     assert(!lookup("state/oath_tmp_a") && !lookup("state/oath_tmp_b"));
     fail_new = 0;
     assert(oath_bootstrap() == STEADKEY_OK);
@@ -828,7 +828,7 @@ int main(void)
     assert(!oath_bootstrap() && !lookup("state/oath_check") && !lookup("state/oath_reset"));
     assert(!lookup("state_b/oath_key_b"));
     test_key_wire();
-    test_pending_initial_and_restore();
+    test_interrupted_initial_and_restore();
     test_key_states();
     puts("PASS shared USB/Web OATH records, set/change/remove envelope restart resume, Web update, USB touch, original ID and isolated reset");
 }

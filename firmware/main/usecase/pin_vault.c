@@ -150,14 +150,19 @@ static steadkey_result verify(const pin_check_record *check, const pin_input_mat
     return rc;
 }
 
-static steadkey_result finish_pin_change(void)
+static steadkey_result clear_pin_retries(void)
 {
     /* A surviving retry record is bound to the old check, not the new PIN. */
     steadkey_result rc = pin_retry_delete();
     if (rc && rc != STEADKEY_ERR_PIN_RETRY_RECORD_NOT_FOUND) return rc;
     mbedtls_platform_zeroize(&retry_cache, sizeof(retry_cache));
+    return STEADKEY_OK;
+}
+
+static steadkey_result clear_force_pin_change(void)
+{
     fido_config_data config;
-    rc = fido_config_find_unique(&config);
+    steadkey_result rc = fido_config_find_unique(&config);
     if (rc == STEADKEY_OK && config.force_pin_change) {
         config.force_pin_change = false;
         rc = fido_config_upsert(&config);
@@ -172,7 +177,12 @@ static steadkey_result commit_pin(const pin_check_record *check, key_operation o
     uint8_t wire[3 + CHECK_SIZE];
     pin_encode_check(check, wire);
     pin_vault_lock();
-    return key_state_commit(KEY_PIN, op, wire, wrap->bytes, dek, finish_pin_change);
+    /* Only an authenticated change can clear retries. A power cut may leave the
+     * force-change policy in effect, never clear it for the old PIN. */
+    steadkey_result rc = op == KEY_CHANGE ? clear_pin_retries() : STEADKEY_OK;
+    if (!rc) rc = key_state_commit(KEY_PIN, op, wire, wrap->bytes, dek);
+    if (!rc && op == KEY_CHANGE) rc = clear_force_pin_change();
+    return rc;
 }
 
 static struct {
@@ -209,13 +219,6 @@ steadkey_result pin_vault_get_status(pin_vault_status *out)
     const steadkey_result next = pin_change_record_exists(PIN_CHANGE_RECORD_NEW);
     if (old != STEADKEY_OK && old != STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND) return old;
     if (next != STEADKEY_OK && next != STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND) return next;
-    bool pending;
-    steadkey_result pending_rc = key_state_pending(KEY_PIN, &pending);
-    if (pending_rc) return pending_rc;
-    if (pending) {
-        *out = (pin_vault_status){.configured = true, .change_pending = true};
-        return STEADKEY_OK;
-    }
     status.change_pending = old == STEADKEY_OK || next == STEADKEY_OK;
 
     pin_check_record check;
@@ -390,7 +393,8 @@ static steadkey_result finish_change(const pin_change_record *old, const pin_cha
         if (rc != STEADKEY_OK) return rc;
     }
 
-    rc = finish_pin_change();
+    rc = clear_pin_retries();
+    if (!rc) rc = clear_force_pin_change();
     if (rc) return rc;
     /* The new envelope contains the published check and can prove that
      * cleanup is safe if only that envelope survives a restart. */
@@ -405,10 +409,8 @@ steadkey_result pin_vault_resume_change(void)
     const steadkey_result b = pin_change_record_find_unique(PIN_CHANGE_RECORD_NEW, &next);
     if (a != STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND || b != STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND)
         pin_vault_lock();
-    steadkey_result rc;
-    bool pending = false;
-    rc = key_state_pending(KEY_PIN, &pending);
-    if (!rc && (a == STEADKEY_OK || b == STEADKEY_OK)) {
+    steadkey_result rc = STEADKEY_OK;
+    if (a == STEADKEY_OK || b == STEADKEY_OK) {
         bool legacy = false;
         uint8_t wire[3 + CHECK_SIZE];
         rc = key_state_read(KEY_PIN, wire, &legacy);
@@ -433,9 +435,6 @@ steadkey_result pin_vault_resume_change(void)
             rc = same_check(&current, &next.prepared_check) ? pin_change_record_delete(PIN_CHANGE_RECORD_NEW)
                                                           : STEADKEY_ERR_PIN_CHANGE_STATE_INCOMPLETE;
         }
-    } else if (pending) {
-        pin_vault_lock();
-        rc = key_state_resume(KEY_PIN, finish_pin_change);
     }
 done:
     mbedtls_platform_zeroize(&old, sizeof(old));
@@ -462,11 +461,7 @@ steadkey_result pin_vault_change(const pin_input_material *old_pin, const uint8_
     if (!rc && result.state == PIN_VERIFY_COOLDOWN) rc = STEADKEY_ERR_PIN_COOLDOWN_ACTIVE;
     if (!rc) rc = prepare_check(padded_new_pin, current.area, &next, &next_wrap);
     if (!rc && !mbedtls_ct_memcmp(wrap.bytes, next_wrap.bytes, KEY_SIZE)) rc = STEADKEY_ERR_PIN_NEW_EQUALS_CURRENT;
-    if (!rc) {
-        rc = commit_pin(&next, KEY_CHANGE, &next_wrap, &dek);
-        bool pending;
-        if (rc && !key_state_pending(KEY_PIN, &pending) && pending) rc = STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS;
-    }
+    if (!rc) rc = commit_pin(&next, KEY_CHANGE, &next_wrap, &dek);
     mbedtls_platform_zeroize(&wrap, sizeof(wrap));
     mbedtls_platform_zeroize(&next_wrap, sizeof(next_wrap));
     mbedtls_platform_zeroize(&dek, sizeof(dek));

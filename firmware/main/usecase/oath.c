@@ -43,21 +43,9 @@ static steadkey_result read_check(oath_check_record *out, bool *fresh)
     return rc == STEADKEY_OK && !valid_check(out) ? STEADKEY_ERR_OATH_CHANGE_STATE_INVALID : rc;
 }
 
-static steadkey_result check_pending(steadkey_result rc)
-{
-    if (rc) {
-        bool pending;
-        if (key_state_pending(KEY_OATH, &pending) || pending) {
-            changing = true;
-            revoke();
-        }
-    }
-    return rc;
-}
-
 static steadkey_result storage_key(const oath_check_record *state, vault_item_key *key)
 {
-    return check_pending(oath_key_open(state, key, !steadkey_runtime_read_only()));
+    return oath_key_open(state, key, !steadkey_runtime_read_only());
 }
 
 static steadkey_result cache_open(const oath_check_record *state, vault_item_key *out)
@@ -91,10 +79,7 @@ static steadkey_result resume_change(void)
     const steadkey_result pending = oath_change_find_unique(true, &next);
     changing = rc != STEADKEY_ERR_OATH_CHANGE_RECORD_NOT_FOUND || pending != STEADKEY_ERR_OATH_CHANGE_RECORD_NOT_FOUND;
     if (!changing) {
-        bool pending;
-        rc = key_state_pending(KEY_OATH, &pending);
-        if (!rc && pending) rc = key_state_resume(KEY_OATH, NULL);
-        changing = rc != STEADKEY_OK;
+        rc = STEADKEY_OK;
         goto done;
     }
     bool legacy = false;
@@ -172,7 +157,7 @@ static steadkey_result open_context(bool authorized, vault_record_context *ctx, 
     steadkey_result rc = read_check(&state, &fresh);
     if (!rc && state.has_password && !authorized) rc = STEADKEY_ERR_OATH_AUTHORIZATION_REQUIRED;
     if (!rc && fresh) rc = steadkey_runtime_read_only() ? STEADKEY_ERR_ACCESS_DENIED :
-        check_pending(oath_key_commit(&state, KEY_INITIAL, key));
+        oath_key_commit(&state, KEY_INITIAL, key);
     else if (!rc && !fresh) rc = cache_open(&state, key);
     if (rc == STEADKEY_OK) *ctx = (vault_record_context){.area = (char)state.area, .record_key = key};
     mbedtls_platform_zeroize(&state, sizeof(state));
@@ -206,10 +191,7 @@ steadkey_result oath_set_access(bool authorized, const uint8_t *key)
     if (key) memcpy(active.access_key, key, sizeof(active.access_key));
     revoke();
     rc = oath_key_commit(&active, fresh ? KEY_INITIAL : KEY_CHANGE, &dek);
-    if (rc) {
-        bool pending;
-        changing = key_state_pending(KEY_OATH, &pending) || pending;
-    }
+
 done:
     mbedtls_platform_zeroize(&active, sizeof(active));
     mbedtls_platform_zeroize(&dek, sizeof(dek));
@@ -232,7 +214,7 @@ steadkey_result oath_restore_key(bool authorized)
     if (!rc && !fresh) rc = oath_key_open(&state, &dek, false);
     if (!rc) {
         oath_forget_key();
-        rc = check_pending(oath_key_commit(&state, fresh ? KEY_INITIAL : KEY_RESTORE, &dek));
+        rc = oath_key_commit(&state, fresh ? KEY_INITIAL : KEY_RESTORE, &dek);
     }
     mbedtls_platform_zeroize(&state, sizeof(state));
     mbedtls_platform_zeroize(&dek, sizeof(dek));

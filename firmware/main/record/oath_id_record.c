@@ -95,7 +95,7 @@ static steadkey_result oath_envelope(const oath_check_record *check, key_operati
     if (!rc) rc = record_mix_key(&base, wire + 1, check->has_password ? 17 : 1, &wrap);
     mbedtls_platform_zeroize(&base, sizeof(base));
     if (!rc && !op) rc = key_state_open(KEY_OATH, wire, wrap.bytes, dek, writable, legacy_oath_key);
-    else if (!rc) rc = key_state_commit(KEY_OATH, op, wire, wrap.bytes, dek, NULL);
+    else if (!rc) rc = key_state_commit(KEY_OATH, op, wire, wrap.bytes, dek);
     mbedtls_platform_zeroize(&wrap, sizeof(wrap));
     mbedtls_platform_zeroize(wire, sizeof(wire));
     return rc;

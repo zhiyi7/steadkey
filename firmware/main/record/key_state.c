@@ -9,8 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { HEADER = 24, LIMIT = 1024, INTENT = 72, MAX_FIELDS = 32,
-       COPY_A = 0, COPY_B, JOURNAL };
+enum { HEADER = 24, LIMIT = 1024, MAX_FIELDS = 32,
+       COPY_A = 0, COPY_B };
 #define STATE(name) STEADKEY_RECORD_NS_STATE "/" name
 #define STATE_B(name) STEADKEY_RECORD_NS_STATE_B "/" name
 
@@ -35,9 +35,9 @@ void key_state_init_reserve(void)
 
 static const char *path(key_domain d, unsigned slot)
 {
-    static const char *const paths[][3] = {
-        {STATE("pin_check"), STATE_B("pin_key_b"), STATE("pin_key_tx")},
-        {STATE("oath_check"), STATE_B("oath_key_b"), STATE("oath_key_tx")}
+    static const char *const paths[][2] = {
+        {STATE("pin_check"), STATE_B("pin_key_b")},
+        {STATE("oath_check"), STATE_B("oath_key_b")}
     };
     return paths[d - 1][slot];
 }
@@ -49,7 +49,7 @@ typedef struct {
 } state;
 
 typedef struct {
-    uint8_t copies[2][LIMIT], tx[INTENT + LIMIT], scratch[INTENT + LIMIT];
+    uint8_t copies[2][LIMIT], next[LIMIT], scratch[LIMIT];
     state source[2], target;
     bool missing[2];
 } workspace;
@@ -186,7 +186,7 @@ static steadkey_result io(key_domain d, unsigned slot, uint8_t *out, size_t *n,
         strrchr(name, '/') + 1, &key);
     if (d == KEY_PIN && rc == STEADKEY_ERR_FIXED_RECORD_ROOT_UNAVAILABLE) rc = STEADKEY_ERR_PIN_ROOT_KEY_UNAVAILABLE;
     if (!rc && write) rc = vault_write_item(name, &key, write, length);
-    if (!rc) rc = vault_read_item(name, &key, out, slot == JOURNAL ? INTENT + LIMIT : LIMIT, n);
+    if (!rc) rc = vault_read_item(name, &key, out, LIMIT, n);
     if (!rc && write && (*n != length || mbedtls_ct_memcmp(write, out, length))) rc = STEADKEY_ERR_COMMIT_UNCONFIRMED;
     mbedtls_platform_zeroize(&key, sizeof(key));
     return rc;
@@ -206,17 +206,8 @@ static steadkey_result drop(key_domain d, unsigned slot)
 
 steadkey_result key_state_clear(key_domain d)
 {
-    for (unsigned i = JOURNAL; ; --i) {
-        steadkey_result rc = drop(d, i);
-        if (rc || i == COPY_A) return rc;
-    }
-}
-
-steadkey_result key_state_pending(key_domain d, bool *pending)
-{
-    steadkey_result rc = vault_item_exists(path(d, JOURNAL));
-    *pending = !rc;
-    return rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND ? STEADKEY_OK : rc;
+    steadkey_result rc = drop(d, COPY_B);
+    return rc ? rc : drop(d, COPY_A);
 }
 
 static bool same(const state *a, const state *b)
@@ -224,33 +215,37 @@ static bool same(const state *a, const state *b)
     return a->length == b->length && !mbedtls_ct_memcmp(a->bytes, b->bytes, a->length);
 }
 
-typedef enum { LOAD_READ, LOAD_COMMIT, LOAD_REPLAY } load_mode;
-
-static steadkey_result load(key_domain d, workspace *w, load_mode mode)
+static steadkey_result load(key_domain d, workspace *w, bool reading)
 {
-    if (mode != LOAD_REPLAY) {
-        bool pending;
-        steadkey_result rc = key_state_pending(d, &pending);
-        if (rc) return rc;
-        if (pending) return d == KEY_PIN ? STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS : STEADKEY_ERR_OATH_CHANGE_IN_PROGRESS;
-    }
     for (unsigned i = 0; i < 2; ++i) {
         size_t n;
         steadkey_result rc = io(d, COPY_A + i, w->copies[i], &n, NULL, 0);
         w->missing[i] = rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND;
         if (w->missing[i] || rc == STEADKEY_ERR_VAULT_RECORD_AUTHENTICATION_FAILED ||
             rc == STEADKEY_ERR_VAULT_ENVELOPE_FORMAT_INVALID ||
-            (mode == LOAD_READ && rc == STEADKEY_ERR_DATA_CORRUPT)) continue;
+            (reading && rc == STEADKEY_ERR_DATA_CORRUPT)) continue;
         if (rc) return rc;
         rc = parse(d, w->copies[i], n, !i, &w->source[i]);
         if (rc) return rc;
     }
-    if (mode == LOAD_REPLAY) return STEADKEY_OK;
     state *a = &w->source[0], *b = &w->source[1];
     if (!a->bytes && !b->bytes) return w->missing[0] && w->missing[1] ?
         STEADKEY_ERR_VAULT_ITEM_NOT_FOUND : STEADKEY_ERR_DATA_CORRUPT;
-    if ((a->bytes && !a->generation && !w->missing[1]) || (a->bytes && b->bytes && !same(a, b)))
+    if (!a->bytes || !b->bytes) {
+        if (a->bytes && !a->generation && !w->missing[COPY_B]) return STEADKEY_ERR_RECORD_BINDING_MISMATCH;
+        return STEADKEY_OK;
+    }
+    if (a->generation == b->generation)
+        return same(a, b) ? STEADKEY_OK : STEADKEY_ERR_RECORD_BINDING_MISMATCH;
+
+    /* Every update replaces the older or missing copy first. Legacy A is generation zero. */
+    state *old = a->generation < b->generation ? a : b;
+    state *newer = old == a ? b : a;
+    if (newer->generation - old->generation != 1 || area(d, old->credential) != area(d, newer->credential) ||
+        (old->generation && memcmp(old->id, newer->id, 16) &&
+         mbedtls_ct_memcmp(old->credential, newer->credential, credential_size(d))))
         return STEADKEY_ERR_RECORD_BINDING_MISMATCH;
+    *old = (state){0}; /* Repair only after the selected envelope opens. */
     return STEADKEY_OK;
 }
 
@@ -260,7 +255,7 @@ steadkey_result key_state_read(key_domain d, uint8_t *c, bool *legacy)
 {
     workspace *w = calloc(1, sizeof(*w));
     if (!w) return STEADKEY_ERR_NO_MEMORY;
-    steadkey_result rc = load(d, w, LOAD_READ);
+    steadkey_result rc = load(d, w, true);
     if (!rc) {
         memcpy(c, active(w)->credential, credential_size(d));
         if (legacy) *legacy = !active(w)->generation;
@@ -269,111 +264,47 @@ steadkey_result key_state_read(key_domain d, uint8_t *c, bool *legacy)
     return rc;
 }
 
-/* SKTX v1: domain, operation, reserved, total length, operation ID,
- * source generation, source SHA-256, source length, reserved, target SKKS. */
-static steadkey_result commit_transaction(key_domain d, workspace *w, size_t n, key_finish finish, bool publish)
-{
-    uint8_t *tx = w->tx;
-    if (n < INTENT || memcmp(tx, "SKTX", 4)) return STEADKEY_ERR_RECORD_FORMAT_INVALID;
-    if (tx[4] != 1 || tx[6] < KEY_INITIAL || tx[6] > KEY_RESTORE) return STEADKEY_ERR_CRYPTO_OPERATION_UNSUPPORTED;
-    if (tx[5] != d || tx[7] || steadkey_read_be32(tx + 8) != n || tx[70] || tx[71])
-        return STEADKEY_ERR_RECORD_FORMAT_INVALID;
-    const uint64_t generation = steadkey_read_be64(tx + 28);
-    const size_t old_len = steadkey_read_be16(tx + 68);
-    state *target = &w->target;
-    steadkey_result rc = parse(d, tx + INTENT, n - INTENT, false, target);
-    if (rc) return rc;
-    if (generation == UINT64_MAX || target->generation != generation + 1 ||
-        (tx[6] == KEY_INITIAL) != !old_len || (!old_len && generation) ||
-        (tx[6] == KEY_UPGRADE && generation)) return STEADKEY_ERR_RECORD_BINDING_MISMATCH;
-    bool bound = !old_len && w->missing[0] && w->missing[1];
-    for (unsigned i = 0; i < 2; ++i) {
-        state *s = &w->source[i];
-        if (!s->bytes) continue;
-        if (!same(s, target)) {
-            uint8_t digest[32];
-            rc = steadkey_sha256(s->bytes, s->length, digest);
-            if (rc) return rc;
-            if (s->length != old_len || s->generation != generation || mbedtls_ct_memcmp(digest, tx + 36, 32) ||
-                area(d, s->credential) != target->bytes[13] ||
-                (tx[6] != KEY_CHANGE && mbedtls_ct_memcmp(s->credential, target->credential, credential_size(d))) ||
-                (generation && (tx[6] == KEY_RESTORE) == !memcmp(s->id, target->id, 16)))
-                return STEADKEY_ERR_RECORD_BINDING_MISMATCH;
-        }
-        bound = true;
-    }
-    if (!bound) return STEADKEY_ERR_RECORD_BINDING_MISMATCH;
-    bool released = false;
-    for (;;) {
-        rc = publish ? put(d, JOURNAL, tx, n, w) : STEADKEY_OK;
-        if (!rc) publish = false;
-        for (int i = 1; !rc && i >= 0; --i) {
-            if (same(&w->source[i], target)) continue;
-            rc = put(d, COPY_A + i, target->bytes, target->length, w);
-            if (!rc) w->source[i] = *target;
-        }
-        if (!rc && tx[6] == KEY_CHANGE && finish) rc = finish();
-        if (!rc) rc = drop(d, JOURNAL);
-        if (rc != STEADKEY_ERR_NO_SPACE || released) break;
-        if (tx[6] != KEY_CHANGE && !(d == KEY_OATH && tx[6] == KEY_INITIAL && target->credential[1])) break;
-        if (vault_delete_item(STATE(RESERVE_NAME)) != STEADKEY_OK) break;
-        released = true;
-    }
-    if (released && !rc && !write_reserve(24 * 1024)) (void)write_reserve(16 * 1024);
-    return rc;
-}
-
-steadkey_result key_state_resume(key_domain d, key_finish finish)
-{
-    workspace *w = calloc(1, sizeof(*w));
-    if (!w) return STEADKEY_ERR_NO_MEMORY;
-    size_t n;
-    steadkey_result rc = io(d, JOURNAL, w->tx, &n, NULL, 0);
-    if (!rc) rc = load(d, w, LOAD_REPLAY);
-    if (!rc) rc = commit_transaction(d, w, n, finish, false);
-    release(w);
-    return rc;
-}
-
 static steadkey_result publish(key_domain d, key_operation op, const uint8_t *c, const uint8_t kek[32],
-    vault_item_key *dek, key_finish finish, workspace *w)
+    vault_item_key *dek, workspace *w)
 {
     state *old = active(w), *target = &w->target;
-    uint8_t *tx = w->tx;
     if (old->bytes && area(d, old->credential) != area(d, c)) return STEADKEY_ERR_RECORD_BINDING_MISMATCH;
     if (old->bytes && op != KEY_CHANGE && mbedtls_ct_memcmp(old->credential, c, credential_size(d)))
         return STEADKEY_ERR_RECORD_BINDING_MISMATCH;
-    steadkey_result rc = prepare(d, tx + INTENT, old, c, target);
+    steadkey_result rc = prepare(d, w->next, old, c, target);
     if (rc) return rc;
     if (op == KEY_INITIAL || op == KEY_RESTORE) rc = RANDOM_ARRAY(dek->bytes);
     if (!rc && (!old->generation || op == KEY_RESTORE)) rc = random_bytes(target->id, 16);
     if (!rc) rc = envelope(target, kek, dek, true);
     if (rc) return rc;
-    memcpy(tx, "SKTX", 4);
-    tx[4] = 1;
-    tx[5] = d;
-    tx[6] = op;
-    const size_t n = INTENT + target->length;
-    steadkey_write_be32(tx + 8, n);
-    rc = random_bytes(tx + 12, 16);
-    steadkey_write_be64(tx + 28, old->generation);
-    if (!rc && old->length) rc = steadkey_sha256(old->bytes, old->length, tx + 36);
-    steadkey_write_be16(tx + 68, old->length);
-    if (rc) return rc;
-    return commit_transaction(d, w, n, finish, true);
+    /* Preserve the current copy until its peer holds the complete new state. */
+    const unsigned first = w->source[COPY_A].bytes || !old->bytes ? COPY_B : COPY_A;
+    bool released = false;
+    for (unsigned i = 0; i < 2; ++i) {
+        rc = put(d, first ^ i, target->bytes, target->length, w);
+        if (rc == STEADKEY_ERR_NO_SPACE && !released &&
+            (op == KEY_CHANGE || (d == KEY_OATH && op == KEY_INITIAL && c[1])) &&
+            !vault_delete_item(STATE(RESERVE_NAME))) {
+            released = true;
+            rc = put(d, first ^ i, target->bytes, target->length, w);
+        }
+        if (rc) return rc;
+    }
+    if (released && !write_reserve(24 * 1024)) (void)write_reserve(16 * 1024);
+    return STEADKEY_OK;
 }
 
 steadkey_result key_state_commit(key_domain d, key_operation op, const uint8_t *c, const uint8_t kek[32],
-    vault_item_key *dek, key_finish finish)
+    vault_item_key *dek)
 {
     workspace *w = calloc(1, sizeof(*w));
     if (!w) return STEADKEY_ERR_NO_MEMORY;
-    steadkey_result rc = load(d, w, LOAD_COMMIT);
+    steadkey_result rc = load(d, w, false);
     if (op == KEY_INITIAL) {
         if (!rc) rc = STEADKEY_ERR_ALREADY_EXISTS;
         else if (rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) rc = STEADKEY_OK;
     }
-    if (!rc) rc = publish(d, op, c, kek, dek, finish, w);
+    if (!rc) rc = publish(d, op, c, kek, dek, w);
     release(w);
     return rc;
 }
@@ -386,7 +317,7 @@ steadkey_result key_state_open(key_domain d, const uint8_t *c, const uint8_t kek
         mbedtls_platform_zeroize(dek, sizeof(*dek));
         return STEADKEY_ERR_NO_MEMORY;
     }
-    steadkey_result rc = load(d, w, LOAD_READ);
+    steadkey_result rc = load(d, w, true);
     state *s = active(w);
     if (!rc && mbedtls_ct_memcmp(c, s->credential, credential_size(d))) rc = STEADKEY_ERR_RECORD_BINDING_MISMATCH;
     if (!rc && s->generation) {
@@ -396,7 +327,7 @@ steadkey_result key_state_open(key_domain d, const uint8_t *c, const uint8_t kek
             (void)put(d, w->source[0].bytes ? COPY_B : COPY_A, s->bytes, s->length, w);
     } else if (!rc) {
         if (legacy_key) rc = legacy_key(c, dek);
-        if (!rc && writable) rc = publish(d, KEY_UPGRADE, c, kek, dek, NULL, w);
+        if (!rc && writable) rc = publish(d, KEY_UPGRADE, c, kek, dek, w);
     }
     if (rc) mbedtls_platform_zeroize(dek, sizeof(*dek));
     release(w);

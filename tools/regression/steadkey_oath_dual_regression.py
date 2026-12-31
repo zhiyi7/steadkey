@@ -134,8 +134,9 @@ async def run(args, pin, password):
                 check(compare_digest(usb.derive_key(proof_input), ble.oath_derive_key(proof_input, board.oath_id)),
                       "The designated USB and BLE peers do not share the same OATH app")
                 same_device = True
-                if args.repair_fixture:
-                    # Run separately with DATA_CORRUPT on copy A or B, optionally failing repair writes.
+                if args.repair_fixture or args.interrupted_fixture:
+                    # For interrupted updates, only the newer copy has the test credentials.
+                    # For repair faults, inject DATA_CORRUPT on either copy or fail repair writes.
                     # Repeat after clearing the fault and rebooting to check persistent recovery.
                     original = board.oath_id
                     usb_find(usb, "Migration")
@@ -146,7 +147,7 @@ async def run(args, pin, password):
                     check(board.oath_id == original, "OATH identity changed on repeated single-copy unlock")
                     await web_find(board, capacity, "Migration")
                     await board.close_totp_view()
-                    print("PASS PIN and independent USB/Web OATH unlock and RFC code on repair fixture")
+                    print("PASS PIN and independent USB/Web OATH unlock and RFC code on dual-copy fixture")
                     return
                 if args.damaged_fixture:
                     return await check_damaged_fixture(board, usb, password)
@@ -206,6 +207,8 @@ def main():
     fixtures = parser.add_mutually_exclusive_group()
     fixtures.add_argument("--repair-fixture", action="store_true",
                           help="Check unlock and read with a preconfigured read or repair fault on either copy")
+    fixtures.add_argument("--interrupted-fixture", action="store_true",
+                          help="Preconfigured adjacent generations, only the newer PIN and OATH use test credentials")
     fixtures.add_argument("--damaged-fixture", action="store_true",
                         help="Disposable board only: remove and reinstate the test password with one damaged OATH record")
     args = parser.parse_args()
@@ -213,7 +216,7 @@ def main():
         parser.error("--fixture-port and --fixture-id must be specified together")
     pin = getpass.getpass("SteadKey management PIN: ")
     password = getpass.getpass("Existing OATH password: ")
-    if (args.damaged_fixture or args.repair_fixture) and (pin != "1111" or password != "111111a"):
+    if (args.damaged_fixture or args.repair_fixture or args.interrupted_fixture) and (pin != "1111" or password != "111111a"):
         parser.error("the isolated fixture requires the isolated test credentials")
     if not pin.isascii() or not 4 <= len(pin) <= 63 or not password:
         parser.error("an existing management PIN and OATH access password are required")
