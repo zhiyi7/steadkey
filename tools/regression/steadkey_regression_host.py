@@ -248,6 +248,7 @@ def inside_host(rp2350_oath=False, wire=False, wire_only=False):
         if rp2350_oath:
             print(run([str(build / "steadkey_oath_native_host")]), flush=True)
             return
+        print(run([str(build / "steadkey_s3_flash_map_host")]), flush=True)
         print(run([str(build / "steadkey_private_protocol_host")]), flush=True)
         print(run([str(build / "steadkey_usb_otp_wire_host")]), flush=True)
         print(run([str(build / "steadkey_u2f_wire_host")]), flush=True)

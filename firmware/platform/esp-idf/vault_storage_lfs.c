@@ -1,6 +1,7 @@
 #include "hal/vault_storage.h"
 #include "esp_partition.h"
 #include "lfs.h"
+#include "vault_flash_map.h"
 
 enum {
     FLASH_SECTOR_SIZE = 4096,
@@ -11,9 +12,14 @@ enum {
 };
 static const esp_partition_t *vault;
 static lfs_size_t block_count;
+static vault_flash_map read_map;
+
+void steadkey_s3_vault_read_scope_begin(void) { vault_flash_map_begin(&read_map); }
+void steadkey_s3_vault_read_scope_end(void) { vault_flash_map_end(&read_map); }
 
 static steadkey_result prepare_flash(void)
 {
+    vault_flash_map_release(&read_map);
     vault = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
                                      ESP_PARTITION_SUBTYPE_DATA_LITTLEFS, "vault");
     if (!vault || vault->erase_size != FLASH_SECTOR_SIZE || vault->size % FLASH_SECTOR_SIZE ||
@@ -33,7 +39,7 @@ static int read_flash(const struct lfs_config *config, lfs_block_t block, lfs_of
 {
     (void)config;
     if (!flash_range(block, offset, size)) return LFS_ERR_IO;
-    return esp_partition_read(vault, block * FLASH_SECTOR_SIZE + offset, data, size) == ESP_OK
+    return vault_flash_map_read(&read_map, vault, block * FLASH_SECTOR_SIZE + offset, data, size) == ESP_OK
         ? 0 : LFS_ERR_IO;
 }
 
@@ -43,7 +49,7 @@ static int program_flash(const struct lfs_config *config, lfs_block_t block, lfs
     (void)config;
     if (!flash_range(block, offset, size) || offset % FLASH_PAGE_SIZE || size % FLASH_PAGE_SIZE)
         return LFS_ERR_IO;
-    return esp_partition_write(vault, block * FLASH_SECTOR_SIZE + offset, data, size) == ESP_OK
+    return vault_flash_map_write(&read_map, vault, block * FLASH_SECTOR_SIZE + offset, data, size) == ESP_OK
         ? 0 : LFS_ERR_IO;
 }
 
@@ -51,13 +57,13 @@ static int erase_flash(const struct lfs_config *config, lfs_block_t block)
 {
     (void)config;
     if (block >= block_count) return LFS_ERR_IO;
-    return esp_partition_erase_range(vault, block * FLASH_SECTOR_SIZE, FLASH_SECTOR_SIZE) == ESP_OK
+    return vault_flash_map_erase(&read_map, vault, block * FLASH_SECTOR_SIZE, FLASH_SECTOR_SIZE) == ESP_OK
         ? 0 : LFS_ERR_IO;
 }
 
 static steadkey_result erase_partition(void)
 {
-    return esp_partition_erase_range(vault, 0, vault->size) == ESP_OK
+    return vault_flash_map_erase(&read_map, vault, 0, vault->size) == ESP_OK
         ? STEADKEY_OK : STEADKEY_ERR_IO_FAILURE;
 }
 

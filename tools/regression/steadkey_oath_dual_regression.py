@@ -168,6 +168,8 @@ async def run(args, pin, password):
                 codes = [code for row, code in usb.calculate_all(TIME).items() if row.id == account.id]
                 check(len(codes) == 1 and codes[0] and codes[0].value == CODE, "USB CALCULATE ALL RFC 6238 code")
                 usb.rename_credential(account.id, second, ISSUER)
+                # Reopen the file immediately through the same carrier after a commit.
+                usb_find(usb, second)
                 usb_find(usb, first, present=False)
                 await web_find(board, capacity, first, present=False)
                 key = await web_find(board, capacity, second)
@@ -176,6 +178,7 @@ async def run(args, pin, password):
                 usb_find(usb, second, present=False)
                 account = usb_find(usb, third)
                 usb.delete_credential(account.id)
+                usb_find(usb, third, present=False)
                 await web_find(board, capacity, third, present=False)
                 usb.put_credential(CredentialData(first, OATH_TYPE.TOTP, HASH_ALGORITHM.SHA1,
                                                   SEED, issuer=ISSUER, digits=7))

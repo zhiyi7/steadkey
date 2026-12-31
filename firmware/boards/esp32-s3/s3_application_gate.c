@@ -1,4 +1,5 @@
 #include "s3_application_gate.h"
+#include "vault_flash_map.h"
 
 #include <stdatomic.h>
 #include "freertos/FreeRTOS.h"
@@ -19,11 +20,14 @@ bool steadkey_s3_application_init(void)
 
 bool steadkey_s3_application_try_enter(void)
 {
-    return application && xSemaphoreTake(application, 0) == pdTRUE;
+    if (!application || xSemaphoreTake(application, 0) != pdTRUE) return false;
+    steadkey_s3_vault_read_scope_begin();
+    return true;
 }
 
 void steadkey_s3_application_leave(void)
 {
+    steadkey_s3_vault_read_scope_end();
     xSemaphoreGive(application);
 }
 

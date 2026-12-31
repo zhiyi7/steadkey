@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(steadkey_vault_host C)
+
+add_executable(steadkey_s3_flash_map_host s3_flash_map_test.c)
+target_include_directories(steadkey_s3_flash_map_host PRIVATE mmap_stubs include ../../../firmware/platform/esp-idf)
+target_compile_options(steadkey_s3_flash_map_host PRIVATE -Wall -Wextra -Werror -UNDEBUG)
 include(../../../firmware/cmake/firmware-version.cmake)
 steadkey_configure_ctap_version("../../../firmware/main/protocol/ctap_wire.c")
 
@@ -175,7 +179,7 @@ target_compile_options(steadkey_entropy_retry_host PRIVATE -Wall -Wextra -Werror
 get_property(native_tests DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(target IN LISTS native_tests)
     get_target_property(kind ${target} TYPE)
-    if(kind STREQUAL "EXECUTABLE" AND NOT target MATCHES "^steadkey_(entropy_retry|button_gesture|card_crypto_ccid)_host$")
+    if(kind STREQUAL "EXECUTABLE" AND NOT target MATCHES "^steadkey_(entropy_retry|button_gesture|card_crypto_ccid|s3_flash_map)_host$")
         steadkey_test_trace_business(${target})
     endif()
 endforeach()
