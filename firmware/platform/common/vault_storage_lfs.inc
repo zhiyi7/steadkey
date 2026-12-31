@@ -73,15 +73,13 @@ static steadkey_result bucket_number(const char *name, unsigned *bucket)
     uint8_t hash[32];
     steadkey_result rc = steadkey_sha256((const uint8_t *)name, strlen(name), hash);
     if (rc != STEADKEY_OK) return rc;
-    const uint32_t value = (uint32_t)hash[0] << 24 | (uint32_t)hash[1] << 16 |
-                           (uint32_t)hash[2] << 8 | hash[3];
-    *bucket = value % VAULT_NAMESPACE_NATIVE_BUCKETS;
+    *bucket = hash[0] >> 4;
     return STEADKEY_OK;
 }
 
 static void bucket_path(const char *ns, unsigned bucket, char path[NATIVE_PATH_SIZE])
 {
-    snprintf(path, NATIVE_PATH_SIZE, STEADKEY_RECORD_VAULT_DIR "/%s/%u", ns, bucket);
+    snprintf(path, NATIVE_PATH_SIZE, STEADKEY_RECORD_VAULT_DIR "/%s/%x", ns, bucket);
 }
 
 static steadkey_result native_path(const char *ns, const char *name, char path[NATIVE_PATH_SIZE])
@@ -90,7 +88,7 @@ static steadkey_result native_path(const char *ns, const char *name, char path[N
         unsigned bucket;
         steadkey_result rc = bucket_number(name, &bucket);
         if (rc != STEADKEY_OK) return rc;
-        snprintf(path, NATIVE_PATH_SIZE, STEADKEY_RECORD_VAULT_DIR "/%s/%u/%s", ns, bucket, name);
+        snprintf(path, NATIVE_PATH_SIZE, STEADKEY_RECORD_VAULT_DIR "/%s/%x/%s", ns, bucket, name);
     } else {
         snprintf(path, NATIVE_PATH_SIZE, STEADKEY_RECORD_VAULT_DIR "/%s%s%s", ns, name ? "/" : "", name ? name : "");
     }
@@ -264,12 +262,13 @@ static steadkey_result raw_delete_namespace(const char *ns)
     steadkey_result result = STEADKEY_OK;
     while ((rc = lfs_dir_read(&filesystem, &root, &info)) > 0) {
         if (!strcmp(info.name, ".") || !strcmp(info.name, "..")) continue;
-        if (info.type != LFS_TYPE_DIR || info.name[0] < '0' || info.name[0] > '9' || info.name[1]) {
+        const char *digit = strchr("0123456789abcdef", info.name[0]);
+        if (info.type != LFS_TYPE_DIR || !info.name[0] || !digit || info.name[1]) {
             result = STEADKEY_ERR_VAULT_NATIVE_OBJECT_TYPE_MISMATCH;
             break;
         }
         char child[NATIVE_PATH_SIZE];
-        bucket_path(ns, (unsigned)(info.name[0] - '0'), child);
+        bucket_path(ns, (unsigned)(info.name[0] <= '9' ? info.name[0] - '0' : info.name[0] - 'a' + 10), child);
         result = empty_directory(child, false);
         if (result != STEADKEY_OK) break;
     }

@@ -10,7 +10,7 @@ enum {
     SOURCE = 5, SLOT, DEVICE, GENERATIONS = DEVICE + 6,
     SOFTWARE = GENERATIONS + 8 * 16, RESERVED = SOFTWARE + KEY_SIZE,
     TAG = RESERVED + KEY_SIZE, ROOT_FRAME = TAG + KEY_SIZE,
-    VAULT_LAYOUT_VERSION = 1, VAULT_LAYOUT_MASK = 0x0f,
+    VAULT_LAYOUT_VERSION = 2, VAULT_LAYOUT_MASK = 0x0f,
 };
 _Static_assert((int)ROOT_FRAME == (int)VAULT_BOOT_ROOT_FRAME_SIZE, "root frame length");
 static const uint8_t root_magic[] = {'S', 'K', 'R', 'B', 4};
@@ -90,7 +90,7 @@ steadkey_result root_binding_find_unique(vault_root_binding *out)
     if (rc == STEADKEY_OK) rc = binding_tag(wire, tag);
     if (rc == STEADKEY_OK && mbedtls_ct_memcmp(tag, wire + TAG, sizeof(tag)))
         rc = STEADKEY_ERR_ROOT_BINDING_AUTHENTICATION_FAILED;
-    /* Layout 0 uses flat record directories. Export with the old firmware
+    /* Older layouts use different physical paths. Export with the old firmware
      * and restore onto a freshly erased Vault; never silently open it as empty. */
     if (rc == STEADKEY_OK && (wire[RESERVED] & VAULT_LAYOUT_MASK) != VAULT_LAYOUT_VERSION)
         rc = STEADKEY_ERR_VAULT_BACKEND_LAYOUT_UNUSABLE;

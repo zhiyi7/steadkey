@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { VAULT_ITEM_NAME_BYTES = 15, VAULT_ITEM_KEY_BYTES = 32, VAULT_NAMESPACE_BATCH = 16, VAULT_NAMESPACE_NATIVE_BUCKETS = 10 };
+enum { VAULT_ITEM_NAME_BYTES = 15, VAULT_ITEM_KEY_BYTES = 32, VAULT_NAMESPACE_BATCH = 16, VAULT_NAMESPACE_NATIVE_BUCKETS = 16 };
 typedef struct { uint8_t bytes[VAULT_ITEM_KEY_BYTES]; } vault_item_key;
 typedef struct { char text[VAULT_ITEM_NAME_BYTES + 1]; } vault_item_filename;
 typedef struct {
