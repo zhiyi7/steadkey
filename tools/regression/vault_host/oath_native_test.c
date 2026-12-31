@@ -356,7 +356,7 @@ static vault_entry_id web_write(const uint8_t *grant, const vault_entry_id *exis
     if (existing) { cbor_int(&args, 7); cbor_bytes(&args, existing->bytes, sizeof(existing->bytes)); }
     else { cbor_int(&args, 3); cbor_bytes(&args, (const uint8_t *)"0123456789", 10); }
     cbor_int(&args, 4); cbor_int(&args, 0);
-    cbor_int(&args, 5); cbor_int(&args, 6);
+    cbor_int(&args, 5); cbor_int(&args, 7);
     cbor_int(&args, 6); cbor_int(&args, 30);
     if (existing) { cbor_int(&args, 9); cbor_bool(&args, true); }
     else { cbor_int(&args, 8); cbor_text(&args, "Issuer"); }
@@ -389,7 +389,7 @@ static void web_write_then_usb_touch(void)
     totp_item_data item;
     assert(oath_find(false, &old, NULL, 0, NULL, &item) == STEADKEY_ERR_RECORD_NOT_FOUND);
     assert(oath_find(false, &fresh, NULL, 0, NULL, &item) == STEADKEY_OK);
-    assert(item.touch_required && item.seed_length == 10 && !memcmp(item.seed, "0123456789", 10));
+    assert(item.digits == 7 && item.touch_required && item.seed_length == 10 && !memcmp(item.seed, "0123456789", 10));
     const uint8_t applet[] = {0xa0, 0, 0, 5, 0x27, 0x21, 1};
     const uint8_t calculate[] = {0x71, 12, 'I', 's', 's', 'u', 'e', 'r', ':', 'a', 'f', 't', 'e', 'r', 0x74, 8, 0, 0, 0, 0, 0, 0, 0, 1};
     size_t length;
@@ -400,6 +400,23 @@ static void web_write_then_usb_touch(void)
     assert(apdu(0xa2, 0, calculate, sizeof(calculate), reply, &length) == 0x9000 && length == 23);
     assert(touch_requests == 2);
     assert(oath_remove(false, &fresh, NULL, 0) == STEADKEY_OK);
+
+    oath_account_update update = {.label = (const uint8_t *)"60/foo", .label_length = 6,
+        .seed = (const uint8_t *)"0123456789", .seed_length = 10, .digits = 7, .period = 30};
+    vault_entry_id saved;
+    assert(oath_save_web_account(false, NULL, &update, &saved) == STEADKEY_ERR_INVALID_ARGUMENT);
+    update.label = (const uint8_t *)"ab:foo";
+    assert(oath_save_web_account(false, NULL, &update, &saved) == STEADKEY_ERR_INVALID_ARGUMENT);
+    update.issuer = (const uint8_t *)"a:b";
+    update.issuer_length = 3;
+    assert(oath_save_web_account(false, NULL, &update, &saved) == STEADKEY_ERR_INVALID_ARGUMENT);
+    update.issuer = (const uint8_t *)"60/";
+    assert(oath_save_web_account(false, NULL, &update, &saved) == STEADKEY_ERR_INVALID_ARGUMENT);
+    update.period = 60;
+    assert(oath_save_web_account(false, NULL, &update, &saved) == STEADKEY_OK);
+    assert(oath_find(false, &saved, NULL, 0, NULL, &item) == STEADKEY_OK);
+    assert(item.canonical_name_length == 13 && !memcmp(item.canonical_name, "60/60/:ab:foo", 13));
+    assert(oath_remove(false, &saved, NULL, 0) == STEADKEY_OK);
 
     vault_entry_id ids[17];
     for (size_t i = 0; i < 17; ++i) {
@@ -468,7 +485,7 @@ int main(void)
     assert(lookup(path) && memcmp(&lookup(path)->key, &first_mode, sizeof(first_mode)));
     assert(oath_find(false, &key, NULL, 0, NULL, &entry) == STEADKEY_ERR_OATH_AUTHORIZATION_REQUIRED);
     assert(oath_set_access(false, second) == STEADKEY_ERR_OATH_AUTHORIZATION_REQUIRED);
-    uint8_t account[] = {0x71, 1, 'X', 0x73, 4, 0x21, 6, 1, 2};
+    uint8_t account[] = {0x71, 1, 'X', 0x73, 4, 0x21, 7, 1, 2};
     uint8_t response[128];
     size_t response_size;
     const uint8_t aid[] = {0xa0, 0, 0, 5, 0x27, 0x21, 1};

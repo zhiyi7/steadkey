@@ -258,7 +258,7 @@ static uint8_t write_account(cbor_item args, bool authorized, cbor_writer *write
         (touch.data && (touch.type != 7 || (touch.value != 20 && touch.value != 21))) ||
         (seed.data && (seed.type != 2 || seed.length < 10 || seed.length > TOTP_SEED_MAX)) ||
         (!seed.data && !selector.data) || !algorithm.data || algorithm.type != 0 || algorithm.value > 2 ||
-        !digits.data || digits.type != 0 || (digits.value != 6 && digits.value != 8) ||
+        !digits.data || digits.type != 0 || !oath_digits_valid(digits.value) ||
         !period.data || period.type != 0 || period.value < 15 || period.value > 120)
         return STEADKEY_CTAP_STATUS_INVALID_PARAMETER;
     const bool touch_required = touch.value == 21;

@@ -978,7 +978,7 @@ static void backup_between_devices(void)
     const vault_item_key source_index_key = lookup(old_index)->key;
     const totp_item_data otp = {.canonical_name = "issuer:example", .canonical_name_length = 14,
         .label = "example", .label_length = 7, .issuer = "issuer", .issuer_length = 6,
-        .seed = {7, 8, 9}, .seed_length = 3, .digits = 6, .period_seconds = 30, .algorithm = TOTP_SHA1};
+        .seed = {7, 8, 9}, .seed_length = 3, .digits = 7, .period_seconds = 30, .algorithm = TOTP_SHA1};
     vault_entry_id otp_id, restored_otp;
     assert(oath_create(false, NULL, &otp, &otp_id) == STEADKEY_OK);
     /* These are byte strings on the archive wire. CBOR parsing alone does
@@ -1082,7 +1082,8 @@ static void backup_between_devices(void)
     vault_item_cursor walk = {0};
     totp_item_data decoded = {0};
     assert(oath_next(false, &walk, &restored_otp, &decoded) == STEADKEY_OK &&
-        !memcmp(restored_otp.bytes, otp_id.bytes, sizeof(otp_id.bytes)) && decoded.seed[0] == 7);
+        !memcmp(restored_otp.bytes, otp_id.bytes, sizeof(otp_id.bytes)) && decoded.digits == 7 &&
+        decoded.seed_length == otp.seed_length && !memcmp(decoded.seed, otp.seed, otp.seed_length));
     assert(steadkey_device_backup_begin_restore(key, header, tag, 2) == STEADKEY_ERR_BACKUP_TARGET_NOT_EMPTY);
     uint16_t apps;
     assert(steadkey_settings_usb_apps_read(&apps) == STEADKEY_OK && apps == 0x200);

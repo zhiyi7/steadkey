@@ -3,6 +3,11 @@
 #include "record/totp_record.h"
 #include "hal/oath_crypto.h"
 
+static inline bool oath_digits_valid(uint64_t digits)
+{
+    return digits >= 6 && digits <= 8;
+}
+
 steadkey_result oath_bootstrap(void);
 uint32_t oath_epoch(void);
 void oath_forget_key(void);

@@ -839,14 +839,15 @@
       <div class="form-grid">
         <label class="field">
           <span data-i18n="totp.dialog.issuer">发行者（可选）</span>
-          <input name="issuer" maxlength="80" placeholder="例如 GitHub" data-i18n-placeholder="totp.dialog.issuer.placeholder">
+          <input name="issuer" aria-describedby="totp-name-size" placeholder="例如 GitHub" data-i18n-placeholder="totp.dialog.issuer.placeholder">
         </label>
         <label class="field">
           <span data-i18n="totp.dialog.label">标题</span>
-          <input name="label" maxlength="80" placeholder="例如账号或邮箱" data-i18n-placeholder="totp.dialog.label.placeholder">
+          <input name="label" aria-describedby="totp-name-size" placeholder="例如账号或邮箱" data-i18n-placeholder="totp.dialog.label.placeholder">
         </label>
       </div>
       <div class="field">
+        <p class="modal-desc" id="totp-name-size"></p>
         <label class="field-label" for="totp-seed" data-i18n="totp.dialog.seed">Base32 种子或 otpauth:// 链接</label>
         <span class="input-wrap">
           <input id="totp-seed" name="seed" type="password" spellcheck="false" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other" required data-secret placeholder="">
@@ -863,7 +864,7 @@
         </label>
         <label class="field">
           <span data-i18n="totp.dialog.digits">位数</span>
-          <select name="digits"><option>6</option><option>8</option></select>
+          <select name="digits"><option>6</option><option>7</option><option>8</option></select>
         </label>
         <label class="field">
           <span data-i18n="totp.dialog.period">周期</span>

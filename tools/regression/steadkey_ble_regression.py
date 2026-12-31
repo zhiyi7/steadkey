@@ -1177,6 +1177,10 @@ async def exercise_totp_suite(board, totp_cap, *, test_access_password=True):
         verify(not {plain_label, edited_label, touch_label}.intersection(baseline),
                "The randomly named TOTP test accounts must not already exist")
         plain_id = await save(plain_label, 0, seed=b"12345678901234567890", touch=False)
+        for bad_fields in ({2: "60/foo", 8: ""}, {2: "a:b", 8: ""}, {8: "a:b"}, {8: "60/foo"},
+                           {2: "界" * 21 + "ab", 8: ""}, {5: 5}, {5: 9}):
+            await expect(0x02, board.management_call(5, {2: plain_label, 4: 0, 5: 8, 6: 30,
+                                                        7: plain_id, 8: issuer, 98: board.totp_view, **bad_fields}))
         plain_row = (await records())[plain_label]
         verify(plain_row[7] == plain_id and plain_row[2] == "94287082" and plain_row.get(9) is False,
                "TOTP list returns the created account's ID and RFC 6238 code")
@@ -1380,8 +1384,9 @@ async def run_matrix(board, full, resume_passkeys, usb_serial=None):
     for index in range(totp_count):
         algorithm = index % 3
         seed, code = algorithms_by_index[algorithm]
-        label = f"{index}:" + "界" * 18
-        saved = await board.management_call(5, {2: label, 3: seed, 4: algorithm, 5: 8, 6: 30, 8: "SteadKey"})
+        label = f"{index}:" + "界" * 17
+        saved = await board.management_call(5, {2: label, 3: seed, 4: algorithm, 5: 7 if index == 3 else 8,
+                                                6: 30, 8: "SteadKey"})
         totp_ids.append(saved[7])
         if index < 3:
             shown = await board.management_call(4, {2: saved[7], 3: TIME})
@@ -1398,6 +1403,8 @@ async def run_matrix(board, full, resume_passkeys, usb_serial=None):
     expected_blob = await usb_large_blob(board, usb_serial, provision=True)
     header, tag, backup_key, frames, footer = await board.export_vault(passkey_count + totp_count + 13)
     archived = backup_entries(header, backup_key, frames)
+    verify(any(kind == 2 and fields[0] == totp_ids[3] and fields[6] == 7 for kind, fields, _ in archived),
+           "Seven-digit OATH account retains its ID and digit count in the archive")
     expected_entries = passkey_count + totp_count + len(slots) + (1 if expected_blob else 0)
     verify(len(archived) == expected_entries and
            (not expected_blob or [payload for kind, payload, _ in archived if kind == 7] == [expected_blob]),
@@ -1426,6 +1433,8 @@ async def run_matrix(board, full, resume_passkeys, usb_serial=None):
             verify(await usb_large_blob(board, usb_serial) == expected_blob,
                    "Restored largeBlobs array matches backup")
         verify((await board.management_call(4, {2: first_totp_id, 3: TIME}))[2] == "94287082", "Restored original TOTP ID and seed")
+        seven = await board.management_call(4, {2: totp_ids[3], 3: TIME})
+        verify(seven[5] == 7 and seven[2] == "4287082", "Restored seven-digit TOTP matches the RFC vector")
         for slot in slots:
             verify((await board.management_call(8, {2: slot}))[1] == "regression shortcut",
                    f"Restored shortcut binding {slot}")

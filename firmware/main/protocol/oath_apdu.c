@@ -80,7 +80,7 @@ static bool valid_entry(const smartcard_oath_entry *entry)
 {
     return entry->name_length && entry->name_length <= sizeof(entry->name) &&
            entry->seed_length && entry->seed_length <= sizeof(entry->seed) &&
-           (entry->digits >= 6 && entry->digits <= 8) && oath_digest_size(entry->algorithm);
+           oath_digits_valid(entry->digits) && oath_digest_size(entry->algorithm);
 }
 
 static uint16_t set_code(const smartcard_oath_storage *storage, oath_wire_bytes data)

@@ -257,7 +257,7 @@ static steadkey_result save(bool authorized, const vault_entry_id *target, const
     bool replace_by_name, vault_entry_id *saved)
 {
     if (!data || !data->seed_length || data->seed_length > TOTP_SEED_MAX || data->algorithm > TOTP_SHA512 ||
-        data->digits < 6 || data->digits > 8 || data->period_seconds < 15 || data->period_seconds > 120)
+        !oath_digits_valid(data->digits) || data->period_seconds < 15 || data->period_seconds > 120)
         return STEADKEY_ERR_INVALID_ARGUMENT;
     vault_item_key key = {0};
     vault_record_context ctx;
@@ -312,6 +312,20 @@ static bool oath_name_from_web(totp_item_data *data)
         return false;
     size_t n = 0;
     const uint32_t period = data->period_seconds;
+    /* USB clients parse the first colon as an issuer separator and a
+     * leading decimal number followed by '/' as a period. */
+    if (memchr(data->issuer, ':', data->issuer_length)) return false;
+    if (!data->issuer_length) {
+        const uint8_t *colon = memchr(data->label, ':', data->label_length);
+        if (colon && colon > data->label && colon + 1 < data->label + data->label_length) return false;
+    }
+    if (period == 30) {
+        const uint8_t *first = data->issuer_length ? data->issuer : data->label;
+        const size_t length = data->issuer_length ? data->issuer_length : data->label_length;
+        size_t i = 0;
+        while (i < length && first[i] >= '0' && first[i] <= '9') ++i;
+        if (i && i < length && first[i] == '/' && (data->issuer_length || i + 1 < length)) return false;
+    }
     if (period != 30) {
         if (period >= 100) data->canonical_name[n++] = '0' + period / 100;
         data->canonical_name[n++] = '0' + (period / 10) % 10;
@@ -376,7 +390,7 @@ static void oath_counter_from_step(uint64_t step, uint8_t counter[OATH_CHALLENGE
 
 static bool oath_format_truncated(const uint8_t truncated[4], uint8_t digits, char *out, size_t capacity)
 {
-    if (!truncated || !out || digits < 6 || digits > 8 || capacity < (size_t)digits + 1) return false;
+    if (!truncated || !out || !oath_digits_valid(digits) || capacity < (size_t)digits + 1) return false;
     uint32_t value = (uint32_t)truncated[0] << 24 | (uint32_t)truncated[1] << 16 |
                      (uint32_t)truncated[2] << 8 | truncated[3];
     out[digits] = '\0';

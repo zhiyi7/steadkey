@@ -68,18 +68,18 @@ async def web_unlock(board, password):
     check(opened[3] is True, "Web must unlock its own password-protected OATH view")
 
 
-async def web_find(board, capacity, label, *, present=True):
+async def web_find(board, capacity, label, *, present=True, digits=8):
     matching = [row for row in await board.pages(18, capacity) if row[1] == label and row.get(6) == ISSUER]
     check(len(matching) == int(present), f"Unexpected Web OATH account count for {label}")
     if present:
         key = matching[0][7]
         shown = await board.management_call(4, {2: key, 3: TIME})
-        check(shown[2] == CODE, "Web RFC 6238 code")
+        check(shown[5] == digits and shown[2] == CODE[-digits:], "Web RFC 6238 code")
         return key
 
 
-async def web_write(board, label, key=None):
-    args = {2: label, 4: 0, 5: 8, 6: 30, 8: ISSUER, 98: board.totp_view}
+async def web_write(board, label, key=None, *, digits=8):
+    args = {2: label, 4: 0, 5: digits, 6: 30, 8: ISSUER, 98: board.totp_view}
     args[3 if key is None else 7] = SEED if key is None else key
     saved = await board.management_call(5, args)
     return saved[7]
@@ -127,9 +127,12 @@ async def run(args, pin, password):
                 usb.delete_credential(account.id)
                 await web_find(board, capacity, third, present=False)
                 usb.put_credential(CredentialData(first, OATH_TYPE.TOTP, HASH_ALGORITHM.SHA1,
-                                                  SEED, issuer=ISSUER, digits=8))
-                key = await web_find(board, capacity, first)
+                                                  SEED, issuer=ISSUER, digits=7))
+                key = await web_find(board, capacity, first, digits=7)
+                key = await web_write(board, second, key, digits=7)
+                check(key == await web_find(board, capacity, second, digits=7), "Web rename preserves seven digits")
                 await board.management_call(6, {2: key, 98: board.totp_view})
+                usb_find(usb, second, present=False)
                 usb_find(usb, first, present=False)
                 await board.close_totp_view()
         # USB must be able to select and unlock with the Web connection closed.

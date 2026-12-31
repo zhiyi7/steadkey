@@ -2037,8 +2037,24 @@ function updateTOTPCountdown() {
 
 setInterval(updateTOTPCountdown, 1000);
 
+function totpName(form) {
+    const label = form.elements.label.value.trim();
+    const issuer = form.elements.issuer.value.trim();
+    const period = Number(form.elements.period.value);
+    const name = (period === 30 ? "" : period + "/") + (issuer ? issuer + ":" : "") + label;
+    return { label, issuer, period, size: bytes.encode(name).length };
+}
+
+function showTOTPNameSize() {
+    const { size } = totpName($("#new-totp"));
+    $("#totp-name-size").textContent = t("卡片名称（含周期前缀和分隔符）", "Card name including period prefix and separators") +
+        " · " + size + t("/64 字节", "/64 bytes");
+}
+
+$("#new-totp").addEventListener("input", showTOTPNameSize);
+
 function editTOTP(slot, item) {
-    editingTOTP = slot;
+    editingTOTP = slot === null ? null : { slot, item };
     const form = $("#new-totp");
     form.reset();
     form.elements.label.value = item?.get(1) ?? "";
@@ -2046,6 +2062,7 @@ function editTOTP(slot, item) {
     form.elements.algorithm.value = String(item?.get(4) ?? 0);
     form.elements.digits.value = String(item?.get(5) ?? 6);
     form.elements.period.value = String(item?.get(3) ?? 30);
+    showTOTPNameSize();
     form.elements.touch.checked = item?.get(9) === true;
     form.elements.seed.required = slot === null;
     form.elements.seed.placeholder = slot === null ? t("例如 JBSWY3DPEHPK3PXP", "e.g. JBSWY3DPEHPK3PXP") : t("留空则保留原种子", "Leave blank to keep existing secret");
@@ -2107,7 +2124,7 @@ function importTOTPLink(form) {
     const algorithm = ["SHA1", "SHA256", "SHA512"].indexOf((url.searchParams.get("algorithm") ?? "SHA1").toUpperCase());
     const digits = Number(url.searchParams.get("digits") ?? 6);
     const period = Number(url.searchParams.get("period") ?? 30);
-    if (!seed || !label || algorithm < 0 || ![6, 8].includes(digits) ||
+    if (!seed || !label || algorithm < 0 || ![6, 7, 8].includes(digits) ||
         !Number.isInteger(period) || period < 15 || period > 120) throw Error(t("请检查 otpauth 链接的名称、种子和参数", "Check the label, secret, and parameters in the otpauth link"));
     fields.label.value = label;
     fields.issuer.value = issuer;
@@ -2115,6 +2132,7 @@ function importTOTPLink(form) {
     fields.algorithm.value = String(algorithm);
     fields.digits.value = String(digits);
     fields.period.value = String(period);
+    showTOTPNameSize();
 }
 
 function previewTOTPLink(event) {
@@ -2129,17 +2147,21 @@ $("#totp-seed").addEventListener("input", (event) => {
 
 submit("#new-totp", async (form) => {
     importTOTPLink(form);
-    const label = form.elements.label.value.trim();
-    const issuer = form.elements.issuer.value.trim();
+    const { label, issuer, period, size } = totpName(form);
     const input = form.elements.seed.value.trim();
-    const slot = editingTOTP;
+    const { slot = null, item } = editingTOTP ?? {};
     const algorithm = Number(form.elements.algorithm.value), digits = Number(form.elements.digits.value);
-    const period = Number(form.elements.period.value);
-    if (!label || bytes.encode(label).length > 80 || bytes.encode(issuer).length > 80 || algorithm < 0 ||
-        ![6, 8].includes(digits) || !Number.isInteger(period) || period < 15 || period > 120)
+    if (!label || algorithm < 0 || ![6, 7, 8].includes(digits) ||
+        !Number.isInteger(period) || period < 15 || period > 120)
         throw Error(t("请检查标题、发行者和验证码参数", "Check the label, issuer, and TOTP parameters"));
-    const name = (period === 30 ? "" : period + "/") + (issuer ? issuer + ":" : "") + label;
-    if (bytes.encode(name).length > 64) throw Error(t("标题与发行者合成的验证码名称不能超过 64 字节", "Combined issuer and label must not exceed 64 bytes"));
+    if (size > 64) throw Error(t("含周期前缀和分隔符的卡片名称不能超过 64 字节", "Card name including period prefix and separators must not exceed 64 bytes"));
+    if (!item || label !== item.get(1) || issuer !== (item.get(6) ?? "") || period !== item.get(3)) {
+        if (issuer.includes(":")) throw Error(t("发行者不能包含英文冒号", "Issuer cannot contain a colon"));
+        if (!issuer && /^[^:]+:.+/.test(label))
+            throw Error(t("请将英文冒号前的部分填入发行者，或填写发行者以保留完整标题", "Move the part before the colon to Issuer, or specify an issuer to keep the full label"));
+        if (period === 30 && /^\p{Nd}+\/./u.test(issuer ? issuer + ":" : label))
+            throw Error(t("USB 客户端会将开头的数字和斜杠识别为周期，请修改名称开头", "Change the start of the name. USB clients interpret leading digits followed by a slash as a period."));
+    }
     const seed = input ? decodeBase32(input) : null;
     const touch = Boolean(form.elements.touch.checked);
     const extra = totpVisit?.grant ? [[98, totpVisit.grant]] : [];

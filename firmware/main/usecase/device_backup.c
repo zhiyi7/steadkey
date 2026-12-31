@@ -258,7 +258,7 @@ static steadkey_result create_oath(bool granted, const cbor_item v[9])
 {
     if (!binary(v[0], VAULT_ITEM_NAME_BYTES, VAULT_ITEM_NAME_BYTES) || !binary(v[1], 1, OATH_NAME_MAX) ||
         !binary(v[2], 0, TOTP_LABEL_MAX) || !binary(v[3], 0, TOTP_ISSUER_MAX) || !binary(v[4], 1, TOTP_SEED_MAX) ||
-        !number(v[5], TOTP_SHA512) || !number(v[6], 8) || (v[6].value != 6 && v[6].value != 8) ||
+        !number(v[5], TOTP_SHA512) || v[6].type != 0 || !oath_digits_valid(v[6].value) ||
         !number(v[7], 120) || v[7].value < 15 || v[8].type != 7 || (v[8].value != 20 && v[8].value != 21))
         return STEADKEY_ERR_RECORD_FORMAT_INVALID;
     if (!oath_text_valid(v[1].data, v[1].length, v[2].data, v[2].length, v[3].data, v[3].length))
