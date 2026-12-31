@@ -135,7 +135,7 @@ async def run(args, pin, password):
                       "The designated USB and BLE peers do not share the same OATH app")
                 same_device = True
                 if args.repair_fixture:
-                    # External fixture faults repair writes or returns DATA_CORRUPT on backup reads.
+                    # Run separately with DATA_CORRUPT on copy A or B, optionally failing repair writes.
                     # Repeat after clearing the fault and rebooting to check persistent recovery.
                     original = board.oath_id
                     usb_find(usb, "Migration")
@@ -205,7 +205,7 @@ def main():
     parser.add_argument("--quiet", action="store_true", help="Do not rely on diagnostic logs")
     fixtures = parser.add_mutually_exclusive_group()
     fixtures.add_argument("--repair-fixture", action="store_true",
-                          help="Check unlock and read on a preconfigured repair-write or backup-read fault fixture")
+                          help="Check unlock and read with a preconfigured read or repair fault on either copy")
     fixtures.add_argument("--damaged-fixture", action="store_true",
                         help="Disposable board only: remove and reinstate the test password with one damaged OATH record")
     args = parser.parse_args()

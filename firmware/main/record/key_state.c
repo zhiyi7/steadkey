@@ -10,9 +10,9 @@
 #include <string.h>
 
 enum { HEADER = 24, LIMIT = 1024, INTENT = 72, MAX_FIELDS = 32,
-       PRIMARY = 0, SECONDARY, JOURNAL };
+       COPY_A = 0, COPY_B, JOURNAL };
 #define STATE(name) STEADKEY_RECORD_NS_STATE "/" name
-#define BACKUP(name) STEADKEY_RECORD_NS_STATE_BACKUP "/" name
+#define STATE_B(name) STEADKEY_RECORD_NS_STATE_B "/" name
 
 #define RESERVE_NAME "reserve.tmp"
 static bool write_reserve(size_t size)
@@ -36,8 +36,8 @@ void key_state_init_reserve(void)
 static const char *path(key_domain d, unsigned slot)
 {
     static const char *const paths[][3] = {
-        {STATE("pin_check"), BACKUP("pin_key_b"), STATE("pin_key_tx")},
-        {STATE("oath_check"), BACKUP("oath_key_b"), STATE("oath_key_tx")}
+        {STATE("pin_check"), STATE_B("pin_key_b"), STATE("pin_key_tx")},
+        {STATE("oath_check"), STATE_B("oath_key_b"), STATE("oath_key_tx")}
     };
     return paths[d - 1][slot];
 }
@@ -51,7 +51,7 @@ typedef struct {
 typedef struct {
     uint8_t copies[2][LIMIT], tx[INTENT + LIMIT], scratch[INTENT + LIMIT];
     state source[2], target;
-    bool missing[2], backup_corrupt;
+    bool missing[2];
 } workspace;
 
 static void release(workspace *w)
@@ -208,7 +208,7 @@ steadkey_result key_state_clear(key_domain d)
 {
     for (unsigned i = JOURNAL; ; --i) {
         steadkey_result rc = drop(d, i);
-        if (rc || i == PRIMARY) return rc;
+        if (rc || i == COPY_A) return rc;
     }
 }
 
@@ -224,9 +224,11 @@ static bool same(const state *a, const state *b)
     return a->length == b->length && !mbedtls_ct_memcmp(a->bytes, b->bytes, a->length);
 }
 
-static steadkey_result load(key_domain d, workspace *w, bool replay)
+typedef enum { LOAD_READ, LOAD_COMMIT, LOAD_REPLAY } load_mode;
+
+static steadkey_result load(key_domain d, workspace *w, load_mode mode)
 {
-    if (!replay) {
+    if (mode != LOAD_REPLAY) {
         bool pending;
         steadkey_result rc = key_state_pending(d, &pending);
         if (rc) return rc;
@@ -234,20 +236,16 @@ static steadkey_result load(key_domain d, workspace *w, bool replay)
     }
     for (unsigned i = 0; i < 2; ++i) {
         size_t n;
-        steadkey_result rc = io(d, PRIMARY + i, w->copies[i], &n, NULL, 0);
-        /* Only a committed SKKS primary can serve reads with an unreadable backup. */
-        if (rc == STEADKEY_ERR_DATA_CORRUPT && i == SECONDARY && !replay && w->source[PRIMARY].generation) {
-            w->backup_corrupt = true;
-            continue;
-        }
+        steadkey_result rc = io(d, COPY_A + i, w->copies[i], &n, NULL, 0);
         w->missing[i] = rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND;
         if (w->missing[i] || rc == STEADKEY_ERR_VAULT_RECORD_AUTHENTICATION_FAILED ||
-            rc == STEADKEY_ERR_VAULT_ENVELOPE_FORMAT_INVALID) continue;
+            rc == STEADKEY_ERR_VAULT_ENVELOPE_FORMAT_INVALID ||
+            (mode == LOAD_READ && rc == STEADKEY_ERR_DATA_CORRUPT)) continue;
         if (rc) return rc;
         rc = parse(d, w->copies[i], n, !i, &w->source[i]);
         if (rc) return rc;
     }
-    if (replay) return STEADKEY_OK;
+    if (mode == LOAD_REPLAY) return STEADKEY_OK;
     state *a = &w->source[0], *b = &w->source[1];
     if (!a->bytes && !b->bytes) return w->missing[0] && w->missing[1] ?
         STEADKEY_ERR_VAULT_ITEM_NOT_FOUND : STEADKEY_ERR_DATA_CORRUPT;
@@ -262,7 +260,7 @@ steadkey_result key_state_read(key_domain d, uint8_t *c, bool *legacy)
 {
     workspace *w = calloc(1, sizeof(*w));
     if (!w) return STEADKEY_ERR_NO_MEMORY;
-    steadkey_result rc = load(d, w, false);
+    steadkey_result rc = load(d, w, LOAD_READ);
     if (!rc) {
         memcpy(c, active(w)->credential, credential_size(d));
         if (legacy) *legacy = !active(w)->generation;
@@ -311,7 +309,7 @@ static steadkey_result commit_transaction(key_domain d, workspace *w, size_t n, 
         if (!rc) publish = false;
         for (int i = 1; !rc && i >= 0; --i) {
             if (same(&w->source[i], target)) continue;
-            rc = put(d, PRIMARY + i, target->bytes, target->length, w);
+            rc = put(d, COPY_A + i, target->bytes, target->length, w);
             if (!rc) w->source[i] = *target;
         }
         if (!rc && tx[6] == KEY_CHANGE && finish) rc = finish();
@@ -331,7 +329,7 @@ steadkey_result key_state_resume(key_domain d, key_finish finish)
     if (!w) return STEADKEY_ERR_NO_MEMORY;
     size_t n;
     steadkey_result rc = io(d, JOURNAL, w->tx, &n, NULL, 0);
-    if (!rc) rc = load(d, w, true);
+    if (!rc) rc = load(d, w, LOAD_REPLAY);
     if (!rc) rc = commit_transaction(d, w, n, finish, false);
     release(w);
     return rc;
@@ -370,8 +368,7 @@ steadkey_result key_state_commit(key_domain d, key_operation op, const uint8_t *
 {
     workspace *w = calloc(1, sizeof(*w));
     if (!w) return STEADKEY_ERR_NO_MEMORY;
-    steadkey_result rc = load(d, w, false);
-    if (w->backup_corrupt) rc = STEADKEY_ERR_DATA_CORRUPT;
+    steadkey_result rc = load(d, w, LOAD_COMMIT);
     if (op == KEY_INITIAL) {
         if (!rc) rc = STEADKEY_ERR_ALREADY_EXISTS;
         else if (rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) rc = STEADKEY_OK;
@@ -389,14 +386,14 @@ steadkey_result key_state_open(key_domain d, const uint8_t *c, const uint8_t kek
         mbedtls_platform_zeroize(dek, sizeof(*dek));
         return STEADKEY_ERR_NO_MEMORY;
     }
-    steadkey_result rc = load(d, w, false);
+    steadkey_result rc = load(d, w, LOAD_READ);
     state *s = active(w);
     if (!rc && mbedtls_ct_memcmp(c, s->credential, credential_size(d))) rc = STEADKEY_ERR_RECORD_BINDING_MISMATCH;
     if (!rc && s->generation) {
         rc = envelope(s, kek, dek, false);
         /* The verified copy is committed. Repair is optional and retried on the next writable open. */
-        if (!rc && writable && !w->backup_corrupt && (!w->source[0].bytes || !w->source[1].bytes))
-            (void)put(d, w->source[0].bytes ? SECONDARY : PRIMARY, s->bytes, s->length, w);
+        if (!rc && writable && (!w->source[0].bytes || !w->source[1].bytes))
+            (void)put(d, w->source[0].bytes ? COPY_B : COPY_A, s->bytes, s->length, w);
     } else if (!rc) {
         if (legacy_key) rc = legacy_key(c, dek);
         if (!rc && writable) rc = publish(d, KEY_UPGRADE, c, kek, dek, NULL, w);

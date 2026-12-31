@@ -862,10 +862,10 @@ static void test_pin_states(void)
     assert(!pin_vault_restore(&again) && !memcmp(again.bytes, (uint8_t[16]){0}, 16));
     assert(!pin_vault_copy_key(&second, NULL) && memcmp(first.bytes, second.bytes, 32));
     for (unsigned i = 0; i < 2; ++i) {
-        const char *path = i ? "state_backup/pin_key_b" : "state/pin_check";
+        const char *path = i ? "state_b/pin_key_b" : "state/pin_check";
         pin_vault_lock();
         assert(!vault_delete_item(path));
-        assert(!setenv("STEADKEY_TEST_FAIL_WRITE", i ? "vault-nvs-73746174655f6261636b7570/pin_key_b" :
+        assert(!setenv("STEADKEY_TEST_FAIL_WRITE", i ? "vault-nvs-73746174655f62/pin_key_b" :
             "vault-nvs-7374617465/pin_check", 1));
         assert(!pin_vault_unlock(&pin, &result) && result.state == PIN_VERIFY_MATCH);
         assert(!pin_vault_copy_key(&first, NULL) && !memcmp(&first, &second, sizeof(first)));
@@ -881,7 +881,7 @@ static void test_pin_states(void)
     assert(pin_vault_change(&pin, next_pin) == STEADKEY_ERR_VAULT_BACKEND_OPERATION_FAILED);
     assert(vault_item_exists("state/pin_tmp_a") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
     assert(vault_item_exists("state/pin_tmp_b") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
-    assert(!setenv("STEADKEY_TEST_FAIL_WRITE", "vault-nvs-73746174655f6261636b7570/pin_key_b", 1));
+    assert(!setenv("STEADKEY_TEST_FAIL_WRITE", "vault-nvs-73746174655f62/pin_key_b", 1));
     assert(pin_vault_change(&pin, next_pin) == STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS);
     assert(!vault_item_exists("state/pin_key_tx") && !pin_vault_is_unlocked());
     assert(!unsetenv("STEADKEY_TEST_FAIL_WRITE"));
@@ -898,14 +898,14 @@ static void test_pin_states(void)
     assert(n == 207 && !memcmp(state, "SKKS", 4) && state[13] == 'a');
     state[n - 1] ^= 1;
     assert(!vault_write_item("state/pin_check", &outer, state, n));
-    assert(!vault_delete_item("state_backup/pin_key_b"));
+    assert(!vault_delete_item("state_b/pin_key_b"));
     uint8_t wire[3 + CHECK_SIZE];
     assert(!key_state_read(KEY_PIN, wire, NULL));
     memset(&first, 0xaa, sizeof(first));
     assert(key_state_open(KEY_PIN, wire, derived.wrap, &first, true, NULL) == STEADKEY_ERR_DATA_CORRUPT);
     assert(!memcmp(first.bytes, (uint8_t[32]){0}, 32));
     assert(pin_vault_unlock(&pin, &result) == STEADKEY_ERR_DATA_CORRUPT);
-    assert(!pin_vault_is_unlocked() && vault_item_exists("state_backup/pin_key_b") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
+    assert(!pin_vault_is_unlocked() && vault_item_exists("state_b/pin_key_b") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
     for (unsigned version = 1; version <= 2; ++version) {
         pin_vault_lock();
         assert(!pin_vault_clear());
@@ -914,7 +914,7 @@ static void test_pin_states(void)
         assert(!vault_write_item("state/pin_check", &outer, wire, sizeof(wire)));
         pin_input_material wrong = {0};
         assert(!pin_vault_unlock(&wrong, &result) && result.state == PIN_VERIFY_WRONG);
-        assert(vault_item_exists("state_backup/pin_key_b") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
+        assert(vault_item_exists("state_b/pin_key_b") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
         pin_check_record check;
         assert(!pin_check_find_unique(&check) && check.code_points == (version == 1 ? 0 : 4));
         if (version == 2) {
@@ -928,7 +928,7 @@ static void test_pin_states(void)
         }
         assert(!pin_vault_unlock(&pin, &result) && result.state == PIN_VERIFY_MATCH);
         assert(!pin_vault_copy_key(&first, NULL) && !memcmp(first.bytes, derived.data, 32));
-        assert(!vault_item_exists("state_backup/pin_key_b"));
+        assert(!vault_item_exists("state_b/pin_key_b"));
     }
     pin_vault_lock();
 }
@@ -1963,7 +1963,7 @@ static void run_ctap_ppuat_post_reset_test(void)
 
     pin_check_record legacy_check;
     assert(pin_check_find_unique(&legacy_check) == STEADKEY_OK && legacy_check.code_points == 4);
-    assert(!vault_delete_item("state_backup/pin_key_b"));
+    assert(!vault_delete_item("state_b/pin_key_b"));
     legacy_check.code_points = 0;
     assert(pin_check_update(&legacy_check) == STEADKEY_OK);
     assert(fido_update_pin_policy(5, false) == STEADKEY_OK);
