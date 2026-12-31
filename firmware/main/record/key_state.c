@@ -10,7 +10,7 @@
 #include <string.h>
 
 enum { HEADER = 24, LIMIT = 1024, MAX_FIELDS = 32,
-       COPY_A = 0, COPY_B };
+       COPY_A = 0, COPY_B, LEGACY_CHECK };
 #define STATE(name) STEADKEY_RECORD_NS_STATE "/" name
 #define STATE_B(name) STEADKEY_RECORD_NS_STATE_B "/" name
 
@@ -35,9 +35,9 @@ void key_state_init_reserve(void)
 
 static const char *path(key_domain d, unsigned slot)
 {
-    static const char *const paths[][2] = {
-        {STATE("pin_check"), STATE_B("pin_key_b")},
-        {STATE("oath_check"), STATE_B("oath_key_b")}
+    static const char *const paths[][3] = {
+        {STATE("pin_key_a"), STATE_B("pin_key_b"), STATE("pin_check")},
+        {STATE("oath_key_a"), STATE_B("oath_key_b"), STATE("oath_check")}
     };
     return paths[d - 1][slot];
 }
@@ -75,13 +75,9 @@ static uint8_t profile(key_domain d, const uint8_t *c)
     return d == KEY_PIN ? 1 : 2 + c[1];
 }
 
-static steadkey_result parse(key_domain d, uint8_t *p, size_t n, bool legacy, state *s)
+static steadkey_result parse(key_domain d, uint8_t *p, size_t n, state *s)
 {
     *s = (state){.bytes = p, .length = n};
-    if (legacy && n == credential_size(d) && area(d, p)) {
-        s->credential = p;
-        return STEADKEY_OK;
-    }
     if (n < HEADER || n > LIMIT || memcmp(p, "SKKS", 4)) return STEADKEY_ERR_RECORD_FORMAT_INVALID;
     if (p[4] != 1 || steadkey_read_be16(p + 14)) return STEADKEY_ERR_CRYPTO_OPERATION_UNSUPPORTED;
     size_t pos = steadkey_read_be16(p + 6);
@@ -155,7 +151,7 @@ static steadkey_result prepare(key_domain d, uint8_t *p, const state *old, const
         steadkey_write_be32(p + 8, n);
     }
     steadkey_write_be64(p + 16, old->generation + 1);
-    return parse(d, p, n, false, s);
+    return parse(d, p, n, s);
 }
 
 static steadkey_result envelope(const state *s, const uint8_t kek[32], vault_item_key *dek, bool seal)
@@ -192,21 +188,28 @@ static steadkey_result io(key_domain d, unsigned slot, uint8_t *out, size_t *n,
     return rc;
 }
 
-static steadkey_result put(key_domain d, unsigned slot, const uint8_t *bytes, size_t n, workspace *w)
-{
-    size_t actual;
-    return io(d, slot, w->scratch, &actual, bytes, n);
-}
-
 static steadkey_result drop(key_domain d, unsigned slot)
 {
     steadkey_result rc = vault_delete_item(path(d, slot));
     return rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND ? STEADKEY_OK : rc;
 }
 
+static steadkey_result put(key_domain d, unsigned slot, const uint8_t *bytes, size_t n, workspace *w)
+{
+    /* Migration writes B first. A missing A with a surviving B can also
+     * mean power failed before retiring the old Check. Retry on repair. */
+    if (slot == COPY_A && w->missing[COPY_A] && (w->source[COPY_A].bytes || w->source[COPY_B].bytes)) {
+        steadkey_result rc = drop(d, LEGACY_CHECK);
+        if (rc) return rc;
+    }
+    size_t actual;
+    return io(d, slot, w->scratch, &actual, bytes, n);
+}
+
 steadkey_result key_state_clear(key_domain d)
 {
-    steadkey_result rc = drop(d, COPY_B);
+    steadkey_result rc = drop(d, LEGACY_CHECK);
+    if (!rc) rc = drop(d, COPY_B);
     return rc ? rc : drop(d, COPY_A);
 }
 
@@ -225,24 +228,29 @@ static steadkey_result load(key_domain d, workspace *w, bool reading)
             rc == STEADKEY_ERR_VAULT_ENVELOPE_FORMAT_INVALID ||
             (reading && rc == STEADKEY_ERR_DATA_CORRUPT)) continue;
         if (rc) return rc;
-        rc = parse(d, w->copies[i], n, !i, &w->source[i]);
+        rc = parse(d, w->copies[i], n, &w->source[i]);
         if (rc) return rc;
     }
     state *a = &w->source[0], *b = &w->source[1];
-    if (!a->bytes && !b->bytes) return w->missing[0] && w->missing[1] ?
-        STEADKEY_ERR_VAULT_ITEM_NOT_FOUND : STEADKEY_ERR_DATA_CORRUPT;
-    if (!a->bytes || !b->bytes) {
-        if (a->bytes && !a->generation && !w->missing[COPY_B]) return STEADKEY_ERR_RECORD_BINDING_MISMATCH;
+    if (!a->bytes && !b->bytes) {
+        if (!w->missing[COPY_A] || !w->missing[COPY_B]) return STEADKEY_ERR_DATA_CORRUPT;
+        size_t n;
+        uint8_t *p = w->copies[COPY_A];
+        steadkey_result rc = io(d, LEGACY_CHECK, p, &n, NULL, 0);
+        if (rc) return rc;
+        if (n != credential_size(d) || !area(d, p)) return STEADKEY_ERR_RECORD_FORMAT_INVALID;
+        *a = (state){.bytes = p, .length = n, .credential = p};
         return STEADKEY_OK;
     }
+    if (!a->bytes || !b->bytes) return STEADKEY_OK;
     if (a->generation == b->generation)
         return same(a, b) ? STEADKEY_OK : STEADKEY_ERR_RECORD_BINDING_MISMATCH;
 
-    /* Every update replaces the older or missing copy first. Legacy A is generation zero. */
+    /* Every update replaces the older or missing copy first. */
     state *old = a->generation < b->generation ? a : b;
     state *newer = old == a ? b : a;
     if (newer->generation - old->generation != 1 || area(d, old->credential) != area(d, newer->credential) ||
-        (old->generation && memcmp(old->id, newer->id, 16) &&
+        (memcmp(old->id, newer->id, 16) &&
          mbedtls_ct_memcmp(old->credential, newer->credential, credential_size(d))))
         return STEADKEY_ERR_RECORD_BINDING_MISMATCH;
     *old = (state){0}; /* Repair only after the selected envelope opens. */
