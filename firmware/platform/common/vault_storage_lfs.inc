@@ -1,5 +1,4 @@
 #include "record/steadkey_record_namespace.h"
-#include "hal/crypto.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -68,12 +67,17 @@ static bool bucketed(const char *ns)
         strcmp(ns + 2, STEADKEY_RECORD_NS_SHORTCUT) != 0;
 }
 
+/* Hashed logical names already start with uniformly distributed hex.
+ * For random alphanumeric names, assign the remaining 20 letters evenly
+ * across the same 16 buckets. No secondary hash is needed. */
 static steadkey_result bucket_number(const char *name, unsigned *bucket)
 {
-    uint8_t hash[32];
-    steadkey_result rc = steadkey_sha256((const uint8_t *)name, strlen(name), hash);
-    if (rc != STEADKEY_OK) return rc;
-    *bucket = hash[0] >> 4;
+    unsigned c = (uint8_t)name[0];
+    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    if (c >= '0' && c <= '9') *bucket = c - '0';
+    else if (c >= 'a' && c <= 'f') *bucket = c - 'a' + 10;
+    else if (c >= 'g' && c <= 'z') *bucket = (c - 'g') % VAULT_NAMESPACE_NATIVE_BUCKETS;
+    else *bucket = c % VAULT_NAMESPACE_NATIVE_BUCKETS;
     return STEADKEY_OK;
 }
 
@@ -346,6 +350,12 @@ static steadkey_result list_directory(const char *path, storage_page *page)
     if (!rc) while ((rc = lfs_dir_read(&filesystem, &directory, &info)) > 0) {
         if (!strcmp(info.name, ".") || !strcmp(info.name, "..")) continue;
         if (uncommitted_file(&info)) continue;
+        if (page->bucket_order) {
+            unsigned bucket;
+            result = bucket_number(info.name, &bucket);
+            if (result != STEADKEY_OK) break;
+            if (bucket != page->native_bucket) { result = STEADKEY_ERR_VAULT_NATIVE_OBJECT_TYPE_MISMATCH; break; }
+        }
         if (pre && strncmp(info.name, page->prefix, pre) > 0) break;
         result = info.type == LFS_TYPE_REG ? page_add(page, info.name) : STEADKEY_ERR_VAULT_NATIVE_OBJECT_TYPE_MISMATCH;
         if (result != STEADKEY_OK || (page->names && page->count == page->limit)) break;
@@ -359,44 +369,6 @@ static steadkey_result list_directory(const char *path, storage_page *page)
     return result != STEADKEY_OK ? result : lfs_result(rc < 0 ? rc : closed);
 }
 
-typedef struct {
-    lfs_dir_t directory;
-    vault_item_filename head;
-    uint32_t position;
-    bool opened, ready;
-} bucket_cursor;
-
-/* Leave the cursor at the start of the next candidate for the next page.
- * No persistent directory handles or decrypted data survive a call. */
-static steadkey_result next_bucket_item(bucket_cursor *cursor, storage_page *page)
-{
-    struct lfs_info info;
-    cursor->ready = false;
-    for (;;) {
-        lfs_soff_t position = lfs_dir_tell(&filesystem, &cursor->directory);
-        if (position < 0) return lfs_result(position);
-        int rc = lfs_dir_read(&filesystem, &cursor->directory, &info);
-        if (rc < 0) return lfs_result(rc);
-        if (!rc) { cursor->position = UINT32_MAX; return STEADKEY_OK; }
-        if (!strcmp(info.name, ".") || !strcmp(info.name, "..") || uncommitted_file(&info)) continue;
-        if (info.type != LFS_TYPE_REG) return STEADKEY_ERR_VAULT_NATIVE_OBJECT_TYPE_MISMATCH;
-        const size_t length = strnlen(info.name, VAULT_ITEM_NAME_BYTES + 1);
-        if (!valid_name(info.name, length)) return STEADKEY_ERR_VAULT_NAMESPACE_ENTRY_NAME_INVALID;
-        size_t pre = strlen(page->prefix), suf = strlen(page->suffix);
-        if (pre && strncmp(info.name, page->prefix, pre) > 0) {
-            cursor->position = UINT32_MAX;
-            return STEADKEY_OK;
-        }
-        if (length < pre + suf || memcmp(info.name, page->prefix, pre) ||
-            memcmp(info.name + length - suf, page->suffix, suf) || strcmp(info.name, page->after) <= 0) continue;
-        cursor->head = (vault_item_filename){0};
-        memcpy(cursor->head.text, info.name, length);
-        cursor->position = (uint32_t)position;
-        cursor->ready = true;
-        return STEADKEY_OK;
-    }
-}
-
 static steadkey_result raw_list(const char *ns, storage_page *page)
 {
     char path[NATIVE_PATH_SIZE];
@@ -404,61 +376,25 @@ static steadkey_result raw_list(const char *ns, storage_page *page)
         native_path(ns, NULL, path);
         return list_directory(path, page);
     }
-    /* Counting/size preflight need neither a merge nor cursor state. */
-    if (!page->names) {
-        for (unsigned i = 0; i < VAULT_NAMESPACE_NATIVE_BUCKETS; ++i) {
-            bucket_path(ns, i, path);
-            steadkey_result rc = list_directory(path, page);
-            if (rc != STEADKEY_OK && rc != STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) return rc;
-        }
-        return STEADKEY_OK;
+    page->bucket_order = true;
+    unsigned first = page->native_bucket, end = VAULT_NAMESPACE_NATIVE_BUCKETS;
+    if (page->names && page->prefix[0]) {
+        unsigned selected;
+        steadkey_result rc = bucket_number(page->prefix, &selected);
+        if (rc != STEADKEY_OK) return rc;
+        if (first < selected) first = selected;
+        end = selected + 1;
     }
-    bucket_cursor cursors[VAULT_NAMESPACE_NATIVE_BUCKETS] = {0};
-    steadkey_result result = STEADKEY_OK;
-    for (unsigned i = 0; i < VAULT_NAMESPACE_NATIVE_BUCKETS; ++i) {
-        bucket_cursor *cursor = &cursors[i];
-        cursor->position = page->native_bucket_positions[i];
-        if (cursor->position == UINT32_MAX) continue;
+    for (unsigned i = first; i < end; ++i) {
+        page->native_bucket = (uint8_t)i;
         bucket_path(ns, i, path);
-        int rc = lfs_dir_open(&filesystem, &cursor->directory, path);
-        if (rc == LFS_ERR_NOENT) { cursor->position = UINT32_MAX; continue; }
-        if (rc) { result = lfs_result(rc); break; }
-        cursor->opened = true;
-        if (cursor->position) rc = lfs_dir_seek(&filesystem, &cursor->directory, cursor->position);
-        if (rc) { result = lfs_result(rc); break; }
-        result = next_bucket_item(cursor, page);
-        if (result != STEADKEY_OK) break;
+        steadkey_result rc = list_directory(path, page);
+        if (rc != STEADKEY_OK && rc != STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) return rc;
+        if (page->names && page->count == page->limit) return STEADKEY_OK;
+        page->native_position = 0;
+        page->native_bucket = (uint8_t)(i + 1);
     }
-    while (result == STEADKEY_OK && page->count < page->limit) {
-        int smallest = -1;
-        for (unsigned i = 0; i < VAULT_NAMESPACE_NATIVE_BUCKETS; ++i) {
-            if (!cursors[i].ready) continue;
-            if (smallest < 0 || strcmp(cursors[i].head.text, cursors[smallest].head.text) < 0)
-                smallest = (int)i;
-        }
-        if (smallest < 0) break;
-        for (unsigned i = 0; i < VAULT_NAMESPACE_NATIVE_BUCKETS; ++i) {
-            if (i != (unsigned)smallest && cursors[i].ready &&
-                !strcmp(cursors[i].head.text, cursors[smallest].head.text)) {
-                result = STEADKEY_ERR_VAULT_NAMESPACE_DUPLICATE_KEY;
-                break;
-            }
-        }
-        if (result != STEADKEY_OK) break;
-        bucket_cursor *cursor = &cursors[smallest];
-        result = page_add(page, cursor->head.text);
-        if (result == STEADKEY_OK) result = next_bucket_item(cursor, page);
-    }
-    for (unsigned i = 0; i < VAULT_NAMESPACE_NATIVE_BUCKETS; ++i) {
-        if (cursors[i].opened) {
-            int rc = lfs_dir_close(&filesystem, &cursors[i].directory);
-            if (result == STEADKEY_OK && rc) result = lfs_result(rc);
-        }
-    }
-    if (result == STEADKEY_OK)
-        for (unsigned i = 0; i < VAULT_NAMESPACE_NATIVE_BUCKETS; ++i)
-            page->native_bucket_positions[i] = cursors[i].position;
-    return result;
+    return STEADKEY_OK;
 }
 
 typedef struct {

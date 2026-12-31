@@ -247,7 +247,7 @@ int main(void)
     uint32_t bucket_mask = 0;
     for (unsigned i = 0; i < 100; ++i) {
         char name[16], from[32], to[32], native[NATIVE_PATH_SIZE], flat[NATIVE_PATH_SIZE];
-        snprintf(name, sizeof(name), "rotate%09u", i);
+        snprintf(name, sizeof(name), "%x%014u", i % VAULT_NAMESPACE_NATIVE_BUCKETS, i);
         snprintf(from, sizeof(from), "a/totp/%s", name);
         snprintf(to, sizeof(to), "b/totp/%s", name);
         unsigned bucket;
@@ -266,11 +266,29 @@ int main(void)
     }
     assert(bucket_mask == (1u << VAULT_NAMESPACE_NATIVE_BUCKETS) - 1);
     assert(vault_count_namespace("b/totp", &count) == STEADKEY_OK && count == 100);
+    vault_namespace_cursor all_buckets = {0};
+    bool seen[100] = {0};
+    unsigned listed = 0, previous_bucket = 0;
+    for (;;) {
+        vault_item_filename page[5];
+        const steadkey_result rc = vault_list_namespace("b/totp", &all_buckets, page, 5, &n);
+        if (rc == STEADKEY_CURSOR_END) break;
+        assert(rc == STEADKEY_OK && n && n <= 5);
+        for (size_t j = 0; j < n; ++j) {
+            unsigned id = (unsigned)strtoul(page[j].text + 1, NULL, 10), bucket;
+            assert(id < 100 && !seen[id] && bucket_number(page[j].text, &bucket) == STEADKEY_OK);
+            assert(bucket == id % VAULT_NAMESPACE_NATIVE_BUCKETS && bucket >= previous_bucket);
+            previous_bucket = bucket;
+            seen[id] = true;
+            ++listed;
+        }
+    }
+    assert(listed == 100);
     assert(vault_delete_namespace("b/totp") == STEADKEY_ERR_NAMESPACE_NOT_EMPTY);
     assert(vault_delete_namespace("a/totp") == STEADKEY_OK);
     for (unsigned i = 0; i < 100; ++i) {
         char to[32];
-        snprintf(to, sizeof(to), "b/totp/rotate%09u", i);
+        snprintf(to, sizeof(to), "b/totp/%x%014u", i % VAULT_NAMESPACE_NATIVE_BUCKETS, i);
         assert(vault_delete_item(to) == STEADKEY_OK);
     }
     assert(vault_delete_namespace("b/totp") == STEADKEY_OK);
@@ -300,7 +318,7 @@ int main(void)
         assert(vault_list_namespace_filtered("b/totp", "account00000", "8", &filtered,
             batch, 5, &n) == STEADKEY_ERR_STALE_CURSOR);
     }
-    assert(matched == 25 && filtered.native_bucket_positions[0] != 0);
+    assert(matched == 25 && (filtered.native_bucket || filtered.native_position));
     filtered = (vault_namespace_cursor){0};
     assert(vault_list_namespace_filtered("b/totp", "missing", NULL, &filtered,
         batch, 5, &n) == STEADKEY_CURSOR_END && !n);

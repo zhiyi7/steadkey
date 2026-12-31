@@ -12,7 +12,7 @@ typedef struct {
     vault_item_filename after;
     vault_item_filename prefix, suffix;
     uint32_t native_position; /* Opaque backend directory position. */
-    uint32_t native_bucket_positions[VAULT_NAMESPACE_NATIVE_BUCKETS]; /* Opaque merge positions. */
+    uint8_t native_bucket; /* Opaque backend bucket position. */
     vault_item_filename batch[VAULT_NAMESPACE_BATCH];
     uint8_t batch_at, batch_count;
 } vault_namespace_cursor;
@@ -35,7 +35,7 @@ steadkey_result vault_write_item(const char *path, const vault_item_key *key,
  * Reads metadata only; neither authenticates the record nor reserves the path. */
 steadkey_result vault_item_exists(const char *path);
 steadkey_result vault_delete_item(const char *path);
-/* Returns up to limit names in lexicographic order. A nonempty batch may
+/* Returns up to limit names in a stable backend traversal order. A nonempty batch may
  * contain fewer names than requested. Continue until STEADKEY_CURSOR_END. */
 steadkey_result vault_list_namespace(const char *namespace_path,
     vault_namespace_cursor *cursor, vault_item_filename *names, size_t limit, size_t *count);

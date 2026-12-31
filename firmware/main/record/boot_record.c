@@ -10,7 +10,7 @@ enum {
     SOURCE = 5, SLOT, DEVICE, GENERATIONS = DEVICE + 6,
     SOFTWARE = GENERATIONS + 8 * 16, RESERVED = SOFTWARE + KEY_SIZE,
     TAG = RESERVED + KEY_SIZE, ROOT_FRAME = TAG + KEY_SIZE,
-    VAULT_LAYOUT_VERSION = 2, VAULT_LAYOUT_MASK = 0x0f,
+    VAULT_LAYOUT_VERSION = 3, VAULT_LAYOUT_MASK = 0x0f,
 };
 _Static_assert((int)ROOT_FRAME == (int)VAULT_BOOT_ROOT_FRAME_SIZE, "root frame length");
 static const uint8_t root_magic[] = {'S', 'K', 'R', 'B', 4};
