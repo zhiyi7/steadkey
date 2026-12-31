@@ -99,7 +99,7 @@ static void write_device_info(cbor_writer *reply)
     cbor_int(reply, 21); cbor_int(reply, device.bond_count);
     cbor_int(reply, 22); cbor_int(reply, device.format_version);
     cbor_int(reply, 23); cbor_int(reply, device.credential_capacity);
-    cbor_int(reply, 24); cbor_head(reply, 7, 22); /* Uses the shared data partition, no per-type cap. */
+    cbor_int(reply, 24); cbor_int(reply, device.totp_capacity);
     cbor_int(reply, 25); cbor_int(reply, device.shortcut_capacity);
     cbor_int(reply, 26); cbor_int(reply, device.bond_capacity);
     cbor_int(reply, 27); cbor_int(reply, device.partition_bytes);

@@ -43,12 +43,13 @@ steadkey_device_info steadkey_device_read_info(void)
     out.shortcuts_known = steadkey_shortcut_count(&out.shortcuts) == STEADKEY_OK;
     out.software_root = root_service_is_software();
     out.uptime_seconds = platform_time_us() / 1000000;
-    uint32_t estimate;
-    out.resident_known = fido_inventory(&out.resident, &estimate) == STEADKEY_OK;
+    uint32_t remaining;
+    out.resident_known = fido_inventory(&out.resident, &remaining) == STEADKEY_OK;
     out.totp_known = oath_count(&out.totp) == STEADKEY_OK;
     out.bond_count = protection_bonds_count();
     out.format_version = DEVICE_REPORTED_VAULT_FORMAT;
     out.credential_capacity = platform_credential_capacity();
+    out.totp_capacity = platform_totp_capacity();
     out.shortcut_capacity = STEADKEY_SHORTCUT_SLOT_COUNT;
     out.bond_capacity = protection_bonds_capacity();
     vault_storage_info capacity = {0};

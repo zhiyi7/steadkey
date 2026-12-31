@@ -448,6 +448,7 @@ def check_pin_protocols(ctap, pin):
         metadata = CredentialManagement(ctap, protocol, token).get_metadata()
         require(1 in metadata and 2 in metadata, f"Protocol {protocol.VERSION} metadata was incomplete")
         inventory = (metadata[1], metadata[2])
+        require(sum(inventory) in (256, 512), "Credential metadata must use the fixed board capacity")
         if baseline is not None:
             require(inventory == baseline, "Credential metadata changed after repeated PIN unlock")
         baseline = inventory

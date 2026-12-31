@@ -42,7 +42,7 @@ void platform_private_link_unlock(void) {}
 enum { RESIDENT_ID_BYTES = sizeof(((passkey_credential_id *)0)->bytes) };
 
 /* Host fixture entropy only; firmware crypto and persisted records are real. */
-extern unsigned host_bank_opens, host_pin_migration_reads;
+extern unsigned host_bank_opens, host_pin_migration_reads, host_passkey_capacity;
 extern unsigned host_passkey_reads, host_passkey_writes, host_passkey_lists;
 static bool fail_entropy;
 
@@ -1064,6 +1064,10 @@ static void test_resident_rp_prefix(void)
     assert(passkey_create(&db, NULL, &a, NULL, NULL, &first) == STEADKEY_OK);
     assert(passkey_create(&db, NULL, &b, NULL, NULL, &second) == STEADKEY_OK);
     assert(passkey_create(&foreign, NULL, &c, NULL, NULL, &third) == STEADKEY_OK);
+    host_passkey_capacity = 3;
+    assert(passkey_create(&db, NULL, &a, NULL, NULL, &got) == STEADKEY_ERR_NO_SPACE);
+    host_passkey_capacity = 512;
+
     assert(!memcmp(first.bytes, "2cae52", 6) && !memcmp(second.bytes, "2cae52", 6));
     assert(!memcmp(third.bytes, "9b263f", 6) && memcmp(first.bytes, second.bytes, 15));
 

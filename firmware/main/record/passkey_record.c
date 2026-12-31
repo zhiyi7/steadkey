@@ -5,6 +5,7 @@
 #include "hal/vault_storage_private.h"
 #include "hal/crypto.h"
 #include "hal/random.h"
+#include "hal/platform_runtime.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/constant_time.h"
 
@@ -653,6 +654,13 @@ steadkey_result passkey_create(const passkey_record_context *storage, const pass
         rc = vacant(storage, &target, false);
     } else {
         rc = new_id(storage, prefix, &target);
+    }
+    if (rc == STEADKEY_OK) {
+        char group[16];
+        namespace_name(storage, group, STEADKEY_RECORD_NS_PASSKEY);
+        uint32_t count;
+        rc = vault_count_namespace(group, &count);
+        if (rc == STEADKEY_OK && count >= platform_credential_capacity()) rc = STEADKEY_ERR_NO_SPACE;
     }
     if (rc == STEADKEY_OK) rc = make_proof(proof, &target, rp, 1, data->uv_policy);
     if (rc == STEADKEY_OK) rc = persist(storage, &target, data, proof, true, summary_public_key);

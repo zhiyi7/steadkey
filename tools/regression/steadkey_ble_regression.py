@@ -66,8 +66,11 @@ def verify_device_info(info):
     """Check public capacity semantics, not the firmware's revision literal."""
     verify(isinstance(info, dict), "device.info is a map")
     verify(type(info.get(22)) is int and info[22] >= 0, "device.info format metadata is numeric")
-    verify(type(info.get(23)) is int and info[23] > 0, "device.info reports positive passkey capacity")
-    verify(24 in info and info[24] is None, "device.info reports no artificial per-type TOTP cap")
+    verify(type(info.get(23)) is int and info[23] in (256, 512), "device.info reports positive passkey capacity")
+    verify(info.get(24) == 256, "device.info reports the fixed TOTP cap")
+    if type(info.get(8)) is int:
+        verify(info[23] == (256 if info[8] <= 2048 else 512),
+               "device.info passkey capacity matches the board flash size")
     capacity = info.get(35)
     verify(isinstance(capacity, dict) and set(capacity) == {1, 2, 3, 4, 5}, "device.info native capacity shape")
     verify(isinstance(capacity[1], str) and bool(capacity[1]), "device.info reports its storage backend")
@@ -1291,7 +1294,7 @@ async def run_matrix(board, full, resume_passkeys, usb_serial=None):
         await board.pin(0x43)
     status = await board.management_call(20)
     passkey_cap, totp_cap, shortcut_cap = status[23], status[24], status[25]
-    verify(passkey_cap > 0 and totp_cap is None and shortcut_cap == 4,
+    verify(passkey_cap in (256, 512) and totp_cap == 256 and shortcut_cap == 4,
            f"Vault version and capacity: {(status.get(22), passkey_cap, totp_cap, shortcut_cap)!r}")
     verify(not any(status[key] for key in (19, 20)), "The TOTP and shortcut areas must be blank")
     print(f"BLE, encrypted management relay, CTAP GetInfo and PIN passed (limits {passkey_cap}/{totp_cap})", flush=True)
@@ -1671,7 +1674,7 @@ async def key_design_matrix(board, usb_serial=None):
     await board.pin(0x43)
     status = await board.management_call(20)
     passkey_cap, totp_cap, shortcut_cap = status[23], status[24], status[25]
-    verify(status[31] == 0 and passkey_cap > 0 and totp_cap is None and shortcut_cap == 4 and
+    verify(status[31] == 0 and passkey_cap in (256, 512) and totp_cap == 256 and shortcut_cap == 4 and
            not any(status[k] for k in (18, 19, 20)),
            "Empty current-format Vault after PIN setup")
     token = await board.pin(6, TEST_RP, 3)

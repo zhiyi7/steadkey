@@ -9,6 +9,7 @@
 #include "record/u2f_record.h"
 #include "common/es256_der.h"
 #include "hal/random.h"
+#include "hal/platform_runtime.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/constant_time.h"
 #include <string.h>
@@ -828,23 +829,20 @@ steadkey_result fido_reset_records(void)
     return rc;
 }
 
-steadkey_result fido_inventory(uint32_t *resident, uint32_t *estimated_remaining)
+steadkey_result fido_inventory(uint32_t *resident, uint32_t *remaining)
 {
-    if (!resident || !estimated_remaining) return STEADKEY_ERR_INVALID_ARGUMENT;
+    if (!resident || !remaining) return STEADKEY_ERR_INVALID_ARGUMENT;
     vault_item_area area;
+    const uint32_t limit = platform_credential_capacity();
     steadkey_result rc = pin_check_find_active_area(&area);
-    *resident = *estimated_remaining = 0;
-    if (rc == STEADKEY_ERR_PIN_CHECK_RECORD_NOT_FOUND) return STEADKEY_OK;
+    *resident = *remaining = 0;
+    if (rc == STEADKEY_ERR_PIN_CHECK_RECORD_NOT_FOUND) {
+        *remaining = limit;
+        return STEADKEY_OK;
+    }
     if (rc != STEADKEY_OK) return rc;
     rc = record_banked_count(RECORD_BANK_PASSKEY, area == VAULT_AREA_PRIMARY ? 'a' : 'b', resident);
-    if (rc != STEADKEY_OK) return rc;
-    vault_storage_info capacity;
-    rc = vault_read_capacity(&capacity);
-    if (rc == STEADKEY_OK) {
-        /* Storage reports native bytes, not an entry budget. An estimate
-           does not promise admission of a particular encoded credential. */
-        *estimated_remaining = capacity.writable_estimate_bytes / 1024;
-    }
+    if (rc == STEADKEY_OK) *remaining = *resident < limit ? limit - *resident : 0;
     return rc;
 }
 
@@ -888,8 +886,8 @@ static steadkey_result passkey_page_start(uint16_t start, const passkey_rp_id_ha
     uint32_t resident, remaining;
     steadkey_result rc = fido_inventory(&resident, &remaining);
     if (rc != STEADKEY_OK) return rc;
-    const uint64_t estimate = (uint64_t)resident + remaining;
-    const uint16_t end = estimate >= UINT16_MAX ? UINT16_MAX : estimate ? (uint16_t)estimate : 1;
+    const uint64_t limit = (uint64_t)resident + remaining;
+    const uint16_t end = limit >= UINT16_MAX ? UINT16_MAX : limit ? (uint16_t)limit : 1;
     if (start >= end) return STEADKEY_ERR_INVALID_ARGUMENT;
     *page = (fido_passkey_page){.revision = revision, .end = end, .filtered = filter != NULL};
     if (filter) page->filter = *filter;

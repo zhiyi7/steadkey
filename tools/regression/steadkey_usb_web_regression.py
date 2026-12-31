@@ -275,8 +275,11 @@ def verify_device_info(info):
     """Validate public device.info semantics (matching BLE regression)."""
     verify(isinstance(info, dict), "device.info must be a map")
     verify(type(info.get(22)) is int and info[22] >= 0, "device.info format metadata (key 22) must be numeric")
-    verify(type(info.get(23)) is int and info[23] > 0, "device.info passkey capacity (key 23) must be positive")
-    verify(24 in info and info[24] is None, "device.info must report no artificial TOTP cap (key 24)")
+    verify(type(info.get(23)) is int and info[23] in (256, 512), "device.info passkey capacity (key 23) must be positive")
+    verify(info.get(24) == 256, "device.info must report the fixed TOTP cap (key 24)")
+    if type(info.get(8)) is int:
+        verify(info[23] == (256 if info[8] <= 2048 else 512),
+               "device.info passkey capacity matches the board flash size")
     capacity = info.get(35)
     verify(isinstance(capacity, dict) and set(capacity) == {1, 2, 3, 4, 5}, "device.info native capacity shape (key 35)")
     verify(isinstance(capacity[1], str) and bool(capacity[1]), "device.info storage backend must be non-empty")
@@ -858,9 +861,9 @@ class SelfTest(unittest.TestCase):
         self.assertNotEqual(ble_keys["c2dKey"], usb_keys["c2dKey"])
 
     def test_wire_keys_for_device_info_settings_and_totp_list(self):
-        verify_device_info({22: 7, 23: 256, 24: None, 35: {1: "LittleFS", 2: 3145728, 3: 1024, 4: None, 5: 3144704}})
+        verify_device_info({22: 7, 23: 256, 24: 256, 35: {1: "LittleFS", 2: 3145728, 3: 1024, 4: None, 5: 3144704}})
         with self.assertRaises(AssertionError):
-            verify_device_info({22: 7, 23: 256, 24: None, 25: 4})
+            verify_device_info({22: 7, 23: 256, 24: 256, 25: 4})
         self.assertEqual(extract_settings({1: "SteadKey", 6: 300, 7: 12}), ("SteadKey", 300, 12))
         self.assertEqual(build_settings_write_args("New", 300, 12), {2: "New", 7: 300, 8: 12})
         self.assertEqual(build_totp_list_args(b"\xaa" * 16, now=1700000000), {2: 1700000000, 3: 0, 98: b"\xaa" * 16})

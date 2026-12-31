@@ -39,4 +39,6 @@ void platform_report_startup(steadkey_startup_event event, long detail);
 
 void platform_report_reset_failure(uint8_t stage, steadkey_result result);
 bool platform_secure_notes_supported(void);
+/* Logical admission limits, distinct from physical free space. */
 unsigned platform_credential_capacity(void);
+unsigned platform_totp_capacity(void);

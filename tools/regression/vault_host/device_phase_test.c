@@ -45,7 +45,8 @@ void platform_read_device_info(platform_device_info *info)
 }
 
 int64_t platform_time_us(void) { return 0; }
-unsigned platform_credential_capacity(void) { return 0; }
+unsigned platform_credential_capacity(void) { return 512; }
+unsigned platform_totp_capacity(void) { return 256; }
 bool root_service_is_software(void) { return true; }
 steadkey_result steadkey_shortcut_count(uint32_t *count) { *count = 0; return STEADKEY_OK; }
 steadkey_result fido_inventory(uint32_t *resident, uint32_t *estimated_remaining)

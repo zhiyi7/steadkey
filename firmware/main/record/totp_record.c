@@ -3,6 +3,7 @@
 #include "banked_record.h"
 #include "hal/oath_crypto.h"
 #include "hal/crypto.h"
+#include "hal/platform_runtime.h"
 #include "record_utils.h"
 #include "mbedtls/platform_util.h"
 #include <string.h>
@@ -267,6 +268,12 @@ static steadkey_result write_item(const vault_record_context *storage,
     vault_entry_id target;
     rc = find_by_name(storage, canonical_name_utf8, name_length, &target);
     if (rc != STEADKEY_ERR_RECORD_NOT_FOUND) return rc == STEADKEY_OK ? STEADKEY_ERR_ALREADY_EXISTS : rc;
+    if (!id) {
+        uint32_t count;
+        rc = totp_count(storage->area, &count);
+        if (rc != STEADKEY_OK) return rc;
+        if (count >= platform_totp_capacity()) return STEADKEY_ERR_NO_SPACE;
+    }
     if (new_id) {
         target = *new_id;
     } else {

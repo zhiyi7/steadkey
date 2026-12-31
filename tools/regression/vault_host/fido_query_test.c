@@ -74,11 +74,8 @@ steadkey_result record_banked_count(record_banked_group group, char area, uint32
     for (unsigned i = 0; i < ROWS; ++i) *count += !removed[i];
     return STEADKEY_OK;
 }
-steadkey_result vault_read_capacity(vault_storage_info *out)
-{
-    *out = (vault_storage_info){.writable_estimate_bytes = 5 * 1024};
-    return STEADKEY_OK;
-}
+unsigned platform_credential_capacity(void) { return 10; }
+steadkey_result vault_read_capacity(vault_storage_info *out) { (void)out; abort(); }
 steadkey_result random_bytes(void *out, size_t length)
 {
     memset(out, 0x23, length);

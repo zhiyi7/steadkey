@@ -29,6 +29,8 @@ static struct row {
     vault_item_key key;
 } rows[24];
 static unsigned listings, inventories, migration_reads;
+static unsigned test_totp_capacity = 256;
+unsigned platform_totp_capacity(void) { return test_totp_capacity; }
 static const char *fail_delete;
 static int fail_new;
 static const char *fail_write;
@@ -752,6 +754,17 @@ int main(void)
     assert(oath_save(false, NULL, &entry, false, &key) == STEADKEY_OK);
     assert(oath_count(&count) == STEADKEY_OK && count == 1);
     assert(oath_save(false, NULL, &entry, false, &key) == STEADKEY_ERR_ALREADY_EXISTS);
+    test_totp_capacity = 1;
+    totp_item_data extra = entry;
+    const uint8_t other_name[] = "Test:Quota";
+    assert(oath_name_from_card(&extra, other_name, sizeof(other_name) - 1));
+    vault_entry_id rejected;
+    assert(oath_save(false, NULL, &extra, false, &rejected) == STEADKEY_ERR_NO_SPACE);
+    assert(oath_save(false, &key, &entry, false, &rejected) == STEADKEY_OK);
+    assert(!memcmp(&key, &rejected, sizeof(key)));
+    assert(oath_count(&count) == STEADKEY_OK && count == 1);
+    test_totp_capacity = 256;
+
 
     const uint8_t first[16] = {0x11}, second[16] = {0x22};
     char path[8 + VAULT_ITEM_NAME_BYTES] = "a/totp/";

@@ -1299,3 +1299,5 @@ int main(void)
 }
 
 bool platform_secure_notes_supported(void) { return STEADKEY_SECURE_NOTES; }
+unsigned platform_credential_capacity(void) { return 512; }
+unsigned platform_totp_capacity(void) { return 256; }

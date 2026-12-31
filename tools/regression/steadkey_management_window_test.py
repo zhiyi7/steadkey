@@ -142,7 +142,7 @@ class ManagementWindowHarnessTest(unittest.IsolatedAsyncioTestCase):
 
 class DeviceInfoContractTest(unittest.TestCase):
     def test_version_metadata_is_not_a_fixed_value(self):
-        info = {22: 6, 23: 16, 24: None, 35: {1: "NVS", 2: 256, 3: 32, 4: None, 5: 224}}
+        info = {22: 6, 23: 512, 24: 256, 35: {1: "NVS", 2: 256, 3: 32, 4: None, 5: 224}}
         for version in (6, 7):
             ble.verify_device_info({**info, 22: version})
         with self.assertRaisesRegex(AssertionError, "TOTP cap"):

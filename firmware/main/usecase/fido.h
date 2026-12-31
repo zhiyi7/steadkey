@@ -92,7 +92,7 @@ steadkey_result fido_u2f_authenticate(const uint8_t app[32], const uint8_t chall
     const uint8_t handle[FIDO_U2F_HANDLE_BYTES], bool touched, fido_u2f_assertion *out);
 steadkey_result fido_can_reset(void);
 steadkey_result fido_reset_records(void);
-steadkey_result fido_inventory(uint32_t *resident, uint32_t *estimated_remaining);
+steadkey_result fido_inventory(uint32_t *resident, uint32_t *remaining);
 /* Only the current response may contain a blob key. Clear it after encoding. */
 typedef struct {
     passkey_readonly_summary summary;

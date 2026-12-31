@@ -20,7 +20,7 @@ typedef struct {
     uint32_t resident, totp, shortcuts;
     bool resident_known, totp_known, shortcuts_known;
     int bond_count, bond_capacity;
-    unsigned format_version, credential_capacity, shortcut_capacity;
+    unsigned format_version, credential_capacity, totp_capacity, shortcut_capacity;
     uint8_t phase;
 } steadkey_device_info;
 

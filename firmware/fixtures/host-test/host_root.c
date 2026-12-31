@@ -48,4 +48,6 @@ void platform_report_startup(steadkey_startup_event event, long detail)
 
 void platform_report_reset_failure(uint8_t stage, steadkey_result result) { (void)stage; (void)result; }
 bool platform_secure_notes_supported(void) { return false; }
-unsigned platform_credential_capacity(void) { return 512; }
+unsigned host_passkey_capacity = 512;
+unsigned platform_credential_capacity(void) { return host_passkey_capacity; }
+unsigned platform_totp_capacity(void) { return 256; }

@@ -120,11 +120,5 @@ void platform_report_reset_failure(uint8_t stage, steadkey_result result)
 { (void)stage; (void)result; }
 
 bool platform_secure_notes_supported(void) { return STEADKEY_SECURE_NOTES; }
-unsigned platform_credential_capacity(void)
-{
-#ifdef CREDENTIAL_CAPACITY
-    return CREDENTIAL_CAPACITY;
-#else
-    return 512; /* Existing information report default, not a write quota. */
-#endif
-}
+unsigned platform_credential_capacity(void) { return CREDENTIAL_CAPACITY; }
+unsigned platform_totp_capacity(void) { return TOTP_CAPACITY; }
