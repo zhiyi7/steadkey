@@ -411,6 +411,7 @@ static steadkey_result finish_change(const pin_change_record *old, const pin_cha
 
 steadkey_result pin_vault_resume_change(void)
 {
+    key_state_invalidate(KEY_PIN);
     pin_change_record old = {0}, next = {0};
     const steadkey_result a = pin_change_record_find_unique(PIN_CHANGE_RECORD_OLD, &old);
     const steadkey_result b = pin_change_record_find_unique(PIN_CHANGE_RECORD_NEW, &next);

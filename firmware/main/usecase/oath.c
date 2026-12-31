@@ -122,6 +122,7 @@ static steadkey_result finish_reset(void);
 
 steadkey_result oath_bootstrap(void)
 {
+    key_state_invalidate(KEY_OATH);
     revoke();
     changing = true;
     bool pending;

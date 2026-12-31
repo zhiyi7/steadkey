@@ -599,6 +599,7 @@ static void test_key_states(void)
         for (unsigned i = 0; i < 2; ++i) {
             struct row *damaged = i ? b : a;
             damaged->data[23]++;
+            if (i) assert(!oath_bootstrap()); /* Discover latent B damage at startup. */
             fault_path = damaged->path;
             read_error = STEADKEY_ERR_DATA_CORRUPT;
             assert(!oath_check_find_unique(&old));
@@ -613,17 +614,24 @@ static void test_key_states(void)
             assert(!memcmp(a->data, b->data, a->length));
             fault_path = damaged->path;
             read_error = STEADKEY_ERR_IO_FAILURE;
+            if (i) {
+                assert(!oath_check_find_unique(&old) && fault_path); /* B was skipped. */
+                assert(!oath_bootstrap());
+            }
             assert(oath_check_find_unique(&old) == STEADKEY_ERR_IO_FAILURE);
             assert(!oath_check_find_unique(&old));
         }
         if (protected) {
             oath_forget_key();
             const unsigned before = random_calls;
+            assert(!oath_bootstrap());
             state_reads = 0;
-            assert(!oath_prepare_session() && state_reads == 4);
+            assert(!oath_check_find_unique(&old) && state_reads == 2);
+            assert(!oath_check_find_unique(&old) && state_reads == 3);
+            assert(!oath_prepare_session() && state_reads == 5);
             assert(!oath_prepare_session() && state_reads == 6);
             oath_forget_key();
-            assert(!oath_prepare_session() && state_reads == 10);
+            assert(!oath_prepare_session() && state_reads == 8);
             assert(random_calls == before);
             oath_forget_key();
         }
@@ -651,6 +659,7 @@ static void test_key_states(void)
         assert(a->data[23] == 2 && b->data[23] == 1);
         assert(!oath_key_open(&old, &opened, true) && b->data[23] == 2);
         a->data[28] ^= 1;
+        assert(!oath_bootstrap());
         assert(oath_check_find_unique(&old) == STEADKEY_ERR_RECORD_BINDING_MISMATCH);
         a->data[28] ^= 1;
         a->key.bytes[0] ^= 1;
@@ -662,6 +671,8 @@ static void test_key_states(void)
         fail_write = NULL;
         assert(!oath_key_open(&old, &opened, true));
         assert(!vault_delete_item("state_b/oath_key_b"));
+        assert(!oath_key_open(&old, &opened, true) && !lookup("state_b/oath_key_b"));
+        assert(!oath_bootstrap());
         assert(!oath_key_open(&old, &opened, true));
         b = lookup("state_b/oath_key_b");
         assert(!memcmp(a->data, b->data, a->length));

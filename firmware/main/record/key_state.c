@@ -15,6 +15,14 @@ enum { HEADER = 24, LIMIT = 1024, MAX_FIELDS = 32,
 #define STATE_B(name) STEADKEY_RECORD_NS_STATE_B "/" name
 
 #define RESERVE_NAME "reserve.tmp"
+/* Serialized by the business worker. Never retain record contents between reads. */
+static bool copies_match[KEY_OATH + 1];
+
+void key_state_invalidate(key_domain d)
+{
+    copies_match[d] = false;
+}
+
 static bool write_reserve(size_t size)
 {
     uint8_t *padding = calloc(1, size);
@@ -208,6 +216,7 @@ static steadkey_result put(key_domain d, unsigned slot, const uint8_t *bytes, si
 
 steadkey_result key_state_clear(key_domain d)
 {
+    key_state_invalidate(d);
     steadkey_result rc = drop(d, LEGACY_CHECK);
     if (!rc) rc = drop(d, COPY_B);
     return rc ? rc : drop(d, COPY_A);
@@ -220,6 +229,9 @@ static bool same(const state *a, const state *b)
 
 static steadkey_result load(key_domain d, workspace *w, bool reading)
 {
+    /* Commits still inspect both targets. Any failed read leaves the pair unchecked. */
+    const bool primary_only = reading && copies_match[d];
+    key_state_invalidate(d);
     for (unsigned i = 0; i < 2; ++i) {
         size_t n;
         steadkey_result rc = io(d, COPY_A + i, w->copies[i], &n, NULL, 0);
@@ -230,6 +242,10 @@ static steadkey_result load(key_domain d, workspace *w, bool reading)
         if (rc) return rc;
         rc = parse(d, w->copies[i], n, &w->source[i]);
         if (rc) return rc;
+        if (primary_only && i == COPY_A) {
+            copies_match[d] = true;
+            return STEADKEY_OK;
+        }
     }
     state *a = &w->source[0], *b = &w->source[1];
     if (!a->bytes && !b->bytes) {
@@ -243,8 +259,11 @@ static steadkey_result load(key_domain d, workspace *w, bool reading)
         return STEADKEY_OK;
     }
     if (!a->bytes || !b->bytes) return STEADKEY_OK;
-    if (a->generation == b->generation)
-        return same(a, b) ? STEADKEY_OK : STEADKEY_ERR_RECORD_BINDING_MISMATCH;
+    if (a->generation == b->generation) {
+        if (!same(a, b)) return STEADKEY_ERR_RECORD_BINDING_MISMATCH;
+        copies_match[d] = true;
+        return STEADKEY_OK;
+    }
 
     /* Every update replaces the older or missing copy first. */
     state *old = a->generation < b->generation ? a : b;
@@ -287,6 +306,7 @@ static steadkey_result publish(key_domain d, key_operation op, const uint8_t *c,
     if (rc) return rc;
     /* Preserve the current copy until its peer holds the complete new state. */
     const unsigned first = w->source[COPY_A].bytes || !old->bytes ? COPY_B : COPY_A;
+    key_state_invalidate(d);
     bool released = false;
     for (unsigned i = 0; i < 2; ++i) {
         rc = put(d, first ^ i, target->bytes, target->length, w);
@@ -298,6 +318,7 @@ static steadkey_result publish(key_domain d, key_operation op, const uint8_t *c,
         }
         if (rc) return rc;
     }
+    copies_match[d] = true;
     if (released && !write_reserve(24 * 1024)) (void)write_reserve(16 * 1024);
     return STEADKEY_OK;
 }
@@ -331,8 +352,8 @@ steadkey_result key_state_open(key_domain d, const uint8_t *c, const uint8_t kek
     if (!rc && s->generation) {
         rc = envelope(s, kek, dek, false);
         /* The verified copy is committed. Repair is optional and retried on the next writable open. */
-        if (!rc && writable && (!w->source[0].bytes || !w->source[1].bytes))
-            (void)put(d, w->source[0].bytes ? COPY_B : COPY_A, s->bytes, s->length, w);
+        if (!rc && writable && !copies_match[d])
+            copies_match[d] = put(d, w->source[0].bytes ? COPY_B : COPY_A, s->bytes, s->length, w) == STEADKEY_OK;
     } else if (!rc) {
         if (legacy_key) rc = legacy_key(c, dek);
         if (!rc && writable) rc = publish(d, KEY_UPGRADE, c, kek, dek, w);

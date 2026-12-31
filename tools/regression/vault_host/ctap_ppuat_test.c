@@ -867,6 +867,15 @@ static void test_pin_states(void)
         const char *path = i ? "state_b/pin_key_b" : "state/pin_key_a";
         pin_vault_lock();
         assert(!vault_delete_item(path));
+        if (i) {
+            /* A healthy primary does not trigger a B read or repair until restart. */
+            assert(!setenv("STEADKEY_TEST_FAIL_READ", "vault-nvs-73746174655f62/pin_key_b", 1));
+            assert(!pin_vault_unlock(&pin, &result) && result.state == PIN_VERIFY_MATCH);
+            assert(!unsetenv("STEADKEY_TEST_FAIL_READ"));
+            assert(vault_item_exists(path) == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
+            pin_vault_lock();
+            assert(!pin_vault_resume_change());
+        }
         assert(!setenv("STEADKEY_TEST_FAIL_WRITE", i ? "vault-nvs-73746174655f62/pin_key_b" :
             "vault-nvs-7374617465/pin_key_a", 1));
         assert(!pin_vault_unlock(&pin, &result) && result.state == PIN_VERIFY_MATCH);

@@ -213,6 +213,9 @@ def exercise_oath(connection):
             require(oath.locked, "Switching applications must revoke OATH authorization")
             expect_status(oath.list_credentials, 0x6982)
             oath.validate(oath.derive_key(password))
+        reopened = {item.id: item for item in oath.list_credentials()}
+        require(reopened.keys() == before | {new_id}, "OATH accounts changed after reopening")
+        require(oath.calculate_code(reopened[new_id], 59).value == "94287082", "OATH key changed after reopening")
     finally:
         # Reselect even after a partial failure; only our two synthetic names are eligible for removal.
         try:

@@ -441,11 +441,16 @@ def check_cancel(ctap, pin):
 
 
 def check_pin_protocols(ctap, pin):
+    baseline = None
     for protocol in (PinProtocolV1(), PinProtocolV2()):
         client = ClientPin(ctap, protocol)
         token = client.get_pin_token(pin, ClientPin.PERMISSION.CREDENTIAL_MGMT)
         metadata = CredentialManagement(ctap, protocol, token).get_metadata()
         require(1 in metadata and 2 in metadata, f"Protocol {protocol.VERSION} metadata was incomplete")
+        inventory = (metadata[1], metadata[2])
+        if baseline is not None:
+            require(inventory == baseline, "Credential metadata changed after repeated PIN unlock")
+        baseline = inventory
         if protocol.VERSION == 2:
             mac = protocol.authenticate(token, b"\x01")
             try:
