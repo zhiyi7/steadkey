@@ -201,7 +201,9 @@ def exercise_oath(connection):
     collision_ids = {f"{TEST_ISSUER}:{name}".encode() for name in collision_labels}
     require(len({sha256(name).hexdigest()[:7] for name in collision_ids}) == 1,
             "OATH prefix collision fixture is invalid")
-    test_ids = {original_id, new_id} | collision_ids
+    page_labels = [f"{label}-{i:02d}" for i in range(20)]
+    page_ids = {f"{TEST_ISSUER}:{name}".encode() for name in page_labels}
+    test_ids = {original_id, new_id} | collision_ids | page_ids
     require(not test_ids & before, "Unexpected collision in test OATH account names")
     try:
         credential = oath.put_credential(CredentialData(
@@ -236,6 +238,13 @@ def exercise_oath(connection):
             expected = f"{(int.from_bytes(digest[offset:offset+4], 'big') & 0x7fffffff) % (10**8):08d}"
             require(oath.calculate_code(row, 59).value == expected, "OATH colliding prefix resolved incorrectly")
         require(oath_ids(oath) == before | {new_id} | collision_ids, "OATH prefix collision list mismatch")
+        for name in page_labels:
+            oath.put_credential(CredentialData(
+                name, OATH_TYPE.TOTP, HASH_ALGORITHM.SHA1, SEED, issuer=TEST_ISSUER, digits=8))
+        expected_ids = before | {new_id} | collision_ids | page_ids
+        require(oath_ids(oath) == expected_ids, "OATH multi-bucket paged list lost or duplicated names")
+        require({item.id for item in oath.calculate_all(59)} == expected_ids,
+                "OATH multi-bucket calculate-all lost or duplicated names")
     finally:
         # Reselect even after a partial failure; only our synthetic names are eligible for removal.
         try:

@@ -242,6 +242,39 @@ int main(void)
     assert(lfs_stat(&filesystem, "/vault/state", &info) == LFS_ERR_NOENT);
     check_separate_directories("state/pin_key_a", "state_b/pin_key_b", 207);
     check_separate_directories("state/oath_key_a", "state_b/oath_key_b", 146);
+    /* Physical sharding must be invisible to logical paths, including both banks. */
+    const vault_item_key new_key = {.bytes = {9}};
+    uint32_t bucket_mask = 0;
+    for (unsigned i = 0; i < 100; ++i) {
+        char name[16], from[32], to[32], native[NATIVE_PATH_SIZE], flat[NATIVE_PATH_SIZE];
+        snprintf(name, sizeof(name), "rotate%09u", i);
+        snprintf(from, sizeof(from), "a/totp/%s", name);
+        snprintf(to, sizeof(to), "b/totp/%s", name);
+        unsigned bucket;
+        assert(bucket_number(name, &bucket) == STEADKEY_OK);
+        bucket_mask |= 1u << bucket;
+        assert(vault_write_item(from, &key, value, sizeof(value)) == STEADKEY_OK);
+        assert(native_path("a/totp", name, native) == STEADKEY_OK);
+        snprintf(flat, sizeof(flat), "/vault/%s", from);
+        assert(lfs_stat(&filesystem, flat, &info) == LFS_ERR_NOENT);
+        assert(lfs_stat(&filesystem, native, &info) == 0 && info.type == LFS_TYPE_REG);
+        assert(vault_read_item(from, &key, data, sizeof(data), &n) == STEADKEY_OK);
+        assert(n == sizeof(value) && !memcmp(data, value, n));
+        assert(vault_write_item(to, &new_key, data, n) == STEADKEY_OK);
+        assert(vault_read_item(to, &new_key, data, sizeof(data), &n) == STEADKEY_OK && n == sizeof(value));
+        assert(vault_delete_item(from) == STEADKEY_OK);
+    }
+    assert(bucket_mask == (1u << VAULT_NAMESPACE_NATIVE_BUCKETS) - 1);
+    assert(vault_count_namespace("b/totp", &count) == STEADKEY_OK && count == 100);
+    assert(vault_delete_namespace("b/totp") == STEADKEY_ERR_NAMESPACE_NOT_EMPTY);
+    assert(vault_delete_namespace("a/totp") == STEADKEY_OK);
+    for (unsigned i = 0; i < 100; ++i) {
+        char to[32];
+        snprintf(to, sizeof(to), "b/totp/rotate%09u", i);
+        assert(vault_delete_item(to) == STEADKEY_OK);
+    }
+    assert(vault_delete_namespace("b/totp") == STEADKEY_OK);
+
     /* Multiple metadata pairs, including an uncommitted entry. */
     for (unsigned i = 0; i < 256; i++) {
         char name[16];
@@ -267,7 +300,7 @@ int main(void)
         assert(vault_list_namespace_filtered("b/totp", "account00000", "8", &filtered,
             batch, 5, &n) == STEADKEY_ERR_STALE_CURSOR);
     }
-    assert(matched == 25 && filtered.native_position != 0);
+    assert(matched == 25 && filtered.native_bucket_positions[0] != 0);
     filtered = (vault_namespace_cursor){0};
     assert(vault_list_namespace_filtered("b/totp", "missing", NULL, &filtered,
         batch, 5, &n) == STEADKEY_CURSOR_END && !n);

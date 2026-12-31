@@ -373,6 +373,7 @@ steadkey_result vault_delete_item(const char *path)
 struct storage_page {
     const char *after, *prefix, *suffix;
     uint32_t native_position;
+    uint32_t *native_bucket_positions;
     vault_item_filename *names;
     size_t limit, count;
     const char *check_sizes_in;
@@ -423,7 +424,8 @@ steadkey_result vault_list_namespace_filtered(const char *namespace_path, const 
         cursor->after.text[VAULT_ITEM_NAME_BYTES] || cursor->namespace_path[VAULT_ITEM_NAME_BYTES] ||
         cursor->prefix.text[VAULT_ITEM_NAME_BYTES] || cursor->suffix.text[VAULT_ITEM_NAME_BYTES] ||
         cursor->batch_count > VAULT_NAMESPACE_BATCH || cursor->batch_at > cursor->batch_count ||
-        (!cursor->revision && (cursor->namespace_path[0] || cursor->after.text[0] ||
+        (!cursor->revision && (memcmp(cursor->native_bucket_positions, (uint32_t[VAULT_NAMESPACE_NATIVE_BUCKETS]){0},
+                sizeof(cursor->native_bucket_positions)) || cursor->namespace_path[0] || cursor->after.text[0] ||
             cursor->prefix.text[0] || cursor->suffix.text[0] || cursor->native_position || cursor->batch_count)))
         return STEADKEY_ERR_INVALID_ARGUMENT;
     *count = 0;
@@ -435,7 +437,8 @@ steadkey_result vault_list_namespace_filtered(const char *namespace_path, const 
         steadkey_result rc = raw_prepare(false);
         if (rc != STEADKEY_OK && rc != STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) return rc;
         storage_page page = {.after = cursor->after.text, .prefix = prefix, .suffix = suffix,
-            .native_position = cursor->native_position, .names = cursor->batch, .limit = VAULT_NAMESPACE_BATCH};
+            .native_position = cursor->native_position, .native_bucket_positions = cursor->native_bucket_positions,
+            .names = cursor->batch, .limit = VAULT_NAMESPACE_BATCH};
         if (rc == STEADKEY_OK) rc = raw_list(namespace_path, &page);
         if (rc != STEADKEY_OK && rc != STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) return rc;
         cursor->batch_count = (uint8_t)page.count;
