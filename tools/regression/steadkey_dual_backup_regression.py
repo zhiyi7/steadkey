@@ -16,7 +16,7 @@ import asyncio
 from getpass import getpass
 import os
 
-from fido2.ctap2 import Ctap2
+from fido2.ctap2 import CredentialManagement, Ctap2
 from fido2.ctap2.pin import ClientPin, PinProtocolV2
 from fido2.hid import list_descriptors, open_device
 
@@ -50,6 +50,15 @@ def verify_usb_assertion(serial, pin, args):
         ctap = Ctap2(device)
         ble.verify(bytes(ctap.info.aaguid) == STEADKEY_AAGUID, "Target is not a SteadKey authenticator")
         protocol = PinProtocolV2()
+        cm = ClientPin(ctap, protocol).get_pin_token(pin, ClientPin.PERMISSION.CREDENTIAL_MGMT)
+        manager = CredentialManagement(ctap, protocol, cm)
+        digest = ble.hashlib.sha256(rp.encode()).digest()
+        ble.verify(any(row[4] == digest for row in manager.enumerate_rps()), "Restored RP is discoverable")
+        rows = manager.enumerate_creds(digest)
+        numbers = source_public_key(args).public_numbers()
+        ble.verify(len(rows) == 1 and rows[0][7]["id"] == cid and
+                   rows[0][8][-2] == numbers.x.to_bytes(32, "big") and
+                   rows[0][8][-3] == numbers.y.to_bytes(32, "big"), "Restored ID and original public key")
         token = ClientPin(ctap, protocol).get_pin_token(pin, ClientPin.PERMISSION.GET_ASSERTION, rp)
         challenge = os.urandom(32)
         reply = ctap.get_assertion(rp, challenge, [{"type": "public-key", "id": cid}],

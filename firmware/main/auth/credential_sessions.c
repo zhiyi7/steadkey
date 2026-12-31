@@ -120,7 +120,10 @@ void ctap_expire_pin_grants(const ctap_pin_cache *links, size_t count, int64_t n
         steadkey_close_credential_sessions();
         return;
     }
-    if (steadkey_ctap_token_owner_expired(token_valid, now)) steadkey_ctap_token_clear();
+    if (steadkey_ctap_token_owner_expired(token_valid, now)) {
+        if (!steadkey_ctap_cm_uses_ppuat()) fido_end_enumeration();
+        steadkey_ctap_token_clear();
+    }
     if (steadkey_ctap_assertion_should_expire(assertion_valid, now)) {
         steadkey_fido_clear_assertions();
     }

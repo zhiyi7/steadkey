@@ -22,6 +22,7 @@ void platform_private_link_unlock(void) {}
 #include "usecase/pin_vault.h"
 #include "record/steadkey_record_namespace.h"
 #include "record/pin_record.h"
+#include "record/banked_record.h"
 #include "record/key_state.h"
 #include "root_key/root_key_service.h"
 #include "bootstrap.h"
@@ -42,6 +43,7 @@ enum { RESIDENT_ID_BYTES = sizeof(((passkey_credential_id *)0)->bytes) };
 
 /* Host fixture entropy only; firmware crypto and persisted records are real. */
 extern unsigned host_bank_opens, host_pin_migration_reads;
+extern unsigned host_passkey_reads, host_passkey_writes, host_passkey_lists;
 static bool fail_entropy;
 
 steadkey_result random_bytes(void *out, size_t length)
@@ -1035,7 +1037,12 @@ static void test_resident_rp_prefix(void)
         if (i == 2) key.bytes[96] = 0xcd;
         passkey_credential_id id;
         passkey_readonly_summary summary;
+        projected.write_public = &key;
         assert(!passkey_create(&projected, NULL, &item, NULL, &key, &id));
+        passkey_open_record opened;
+        assert(!passkey_open_unique(&projected, &id, NULL, &opened));
+        assert(opened.data.algorithm == aliases[i] && !memcmp(&opened.public_key, &key, sizeof(key)));
+        projected.write_public = NULL;
         assert(!passkey_summary_find_unique(&projected, &id, &summary));
         assert(summary.algorithm == aliases[i] && !memcmp(summary.public_key.bytes, key.bytes, sizeof(key.bytes)));
         assert(!passkey_delete(&projected, &id));
@@ -1088,6 +1095,108 @@ static void fixture_label(uint32_t *seed, char *out)
         out[i] = alphabet[(*seed >> 16) % (sizeof(alphabet) - 1)];
     }
     out[12] = 0;
+}
+
+static void test_cm_read_budget(const ctap_ui *ui)
+{
+    /* Five RPs, eight resident keys. Count actual backend calls, including
+     * size probes. Namespace listings are tracked separately. */
+    enum { SITES = 5, TOTAL = 8 };
+    passkey_credential_id ids[TOTAL];
+    char sites[SITES][20];
+    for (unsigned i = 0; i < TOTAL; ++i) {
+        const unsigned site = i % SITES;
+        snprintf(sites[site], sizeof(sites[site]), "cm-%u.test", site);
+        const uint8_t uid = i + 1;
+        register_resident(ui, "1111", sites[site], &uid, 1, "fixture", 0, ids[i].bytes, NULL);
+    }
+    uint8_t token[32], response[CTAP_LIMIT];
+    size_t n;
+    assert(!pin_v2_get_token(ui, "1111", 4, NULL, token));
+    const unsigned reads = host_passkey_reads, writes = host_passkey_writes;
+    const unsigned lists = host_passkey_lists;
+    assert(!cm_call(ui, 2, NULL, 0, 2, token, response, &n));
+    cbor_item parsed;
+    assert(cbor_parse(response + 1, n - 1, &parsed) && cbor_key(parsed, 5).value == SITES);
+    for (unsigned i = 1; i < SITES; ++i) assert(!cm_call(ui, 3, NULL, 0, 2, NULL, response, &n));
+    assert(host_passkey_reads - reads == TOTAL);
+    for (unsigned i = 0; i < SITES; ++i) {
+        uint8_t hash[32], params[64];
+        assert(!steadkey_sha256((const uint8_t *)sites[i], strlen(sites[i]), hash));
+        cbor_writer w = {.data = params, .capacity = sizeof(params)};
+        cbor_head(&w, 5, 1); cbor_int(&w, 1); cbor_bytes(&w, hash, sizeof(hash));
+        assert(!cm_call(ui, 4, params, w.length, 2, token, response, &n));
+        assert(cbor_parse(response + 1, n - 1, &parsed));
+        assert(cbor_key(parsed, 9).value == (i < TOTAL - SITES ? 2 : 1));
+        if (i < TOTAL - SITES) assert(!cm_call(ui, 5, NULL, 0, 2, NULL, response, &n));
+    }
+    assert(host_passkey_reads - reads == 3 * TOTAL - SITES);
+    assert(host_passkey_writes == writes);
+    assert(host_passkey_lists - lists <= 3);
+    for (unsigned i = 0; i < TOTAL; ++i) assert(!fido_delete_credential(&ids[i]));
+    puts("PASS 8 keys / 5 RPs: 19 resident file reads, no rewrites or per-RP rescans");
+}
+
+static void test_legacy_enumeration(const ctap_ui *ui)
+{
+    uint8_t token[32], response[CTAP_LIMIT], params[64];
+    size_t n;
+    assert(!pin_v2_get_token(ui, "1111", 4, NULL, token));
+    vault_item_area area;
+    vault_item_key pin, body, proof, summary;
+    assert(!pin_vault_copy_key(&pin, &area));
+    assert(!record_banked_key(RECORD_BANK_PASSKEY, &pin, &body));
+    assert(!record_banked_key(RECORD_BANK_PASSKEY_SUMMARY, NULL, &summary));
+    assert(!record_passkey_proof_key(&proof));
+    passkey_record_context db = {.area = area == VAULT_AREA_PRIMARY ? 'a' : 'b',
+        .storage_epoch = fido_catalog_revision(), .proof_key = &proof, .body_key = &body, .summary_key = &summary};
+    passkey_item_data original = {.algorithm = PASSKEY_ES256, .rp_id = "legacy.test", .rp_id_length = 11,
+        .user_id = {42}, .user_id_length = 1, .backup_eligible = true, .has_large_blob_key = true,
+        .has_hmac_secret = true, .cred_blob = {1, 2}, .cred_blob_length = 2};
+    original.key_material[31] = 1;
+    passkey_credential_id id;
+    assert(!passkey_create(&db, NULL, &original, NULL, NULL, &id));
+    passkey_open_record before, after;
+    assert(!passkey_open_unique(&db, &id, NULL, &before) && !before.public_key.bytes[0]);
+    assert(!cm_call(ui, 2, NULL, 0, 2, token, response, &n));
+    assert(!passkey_open_unique(&db, &id, NULL, &after) && !after.public_key.bytes[0]);
+    uint8_t digest[32], pub[65], blob[32];
+    assert(!steadkey_sha256(original.rp_id, original.rp_id_length, digest));
+    assert(!steadkey_p256_public_key(original.key_material, 32, pub));
+    assert(!fido_large_blob_key(&original, blob));
+    cbor_writer w = {.data = params, .capacity = sizeof(params)};
+    cbor_head(&w, 5, 1); cbor_int(&w, 1); cbor_bytes(&w, digest, 32);
+    char file[96];
+    snprintf(file, sizeof(file), "vault-nvs-%s2f706173736b6579/%.*s",
+        area == VAULT_AREA_PRIMARY ? "61" : "62", VAULT_ITEM_NAME_BYTES, (const char *)id.bytes);
+    assert(!setenv("STEADKEY_TEST_FAIL_WRITE", file, 1));
+    const unsigned attempts = host_passkey_writes;
+    assert(!cm_call(ui, 4, params, w.length, 2, token, response, &n));
+    assert(!unsetenv("STEADKEY_TEST_FAIL_WRITE"));
+    assert(host_passkey_writes == attempts + 1);
+    assert(!passkey_open_unique(&db, &id, NULL, &after) && !after.public_key.bytes[0]);
+    assert(!memcmp(before.proof, after.proof, sizeof(before.proof)));
+    for (int i = 0; i < 2; ++i) {
+        assert(!cm_call(ui, 4, params, w.length, 2, token, response, &n));
+        assert(host_passkey_writes == attempts + 2);
+        cbor_item reply;
+        assert(cbor_parse(response + 1, n - 1, &reply));
+        assert(cbor_bytes_of(cbor_key(reply, 11), 32) && !memcmp(cbor_key(reply, 11).data, blob, 32));
+        assert(!passkey_open_unique(&db, &id, NULL, &after));
+        assert(!memcmp(before.proof, after.proof, sizeof(before.proof)));
+        assert(!memcmp(pub, after.public_key.bytes, sizeof(pub)));
+        assert(!memcmp(original.key_material, after.data.key_material, 32));
+        assert(after.data.backup_eligible && after.data.has_hmac_secret && after.data.cred_blob_length == 2);
+        passkey_readonly_summary ro;
+        assert(passkey_summary_find_unique(&db, &id, &ro) == STEADKEY_ERR_PASSKEY_SUMMARY_NOT_FOUND);
+    }
+    assert(!assert_with_id(ui, "1111", "legacy.test", id.bytes, sizeof(id.bytes), false, false, pub + 1, NULL));
+    assert(!fido_delete_credential(&id));
+    assert(!fido_create_resident(&id, &original));
+    assert(!passkey_open_unique(&db, &id, NULL, &after));
+    assert(!memcmp(pub, after.public_key.bytes, sizeof(pub)));
+    assert(!fido_delete_credential(&id));
+    puts("PASS legacy resident enumeration, transparent upgrade and portable restore");
 }
 
 static void test_resident_lookup_matrix(const ctap_ui *ui)
@@ -1375,6 +1484,8 @@ static void run_ctap_ppuat_test(void)
 
     /* 2. Set PIN and register 3 resident credentials across 2 RPs BEFORE first PCMR request. */
     assert(pin_v2_set_or_change(&usb, NULL, "1111") == 0x00);
+    test_cm_read_budget(&usb);
+    test_legacy_enumeration(&usb);
     test_resident_lookup_matrix(&usb);
     uint8_t cred_alice[RESIDENT_ID_BYTES], cred_carol[RESIDENT_ID_BYTES], cred_bob[RESIDENT_ID_BYTES];
     uint8_t original[RESIDENT_ID_BYTES], old_key[64], new_key[64], carol_key[64];

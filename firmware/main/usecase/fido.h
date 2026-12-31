@@ -14,8 +14,14 @@ steadkey_result fido_validate_import(const passkey_credential_id *id, const pass
 steadkey_result fido_create_resident(const passkey_credential_id *id, const passkey_item_data *row);
 steadkey_result fido_find(const uint8_t *id, size_t id_length, const passkey_rp_id_hash *rp,
     bool user_verified, passkey_item_data *out);
-steadkey_result fido_probe(const uint8_t *id, size_t id_length, const passkey_rp_id_hash *rp,
+/* One allow-list preflight only. Never contains body key material. */
+typedef struct { char area; } fido_probe_context;
+steadkey_result fido_probe(fido_probe_context *request, const uint8_t *id, size_t id_length, const passkey_rp_id_hash *rp,
     passkey_uv_policy *policy);
+steadkey_result fido_discover_next(const passkey_rp_id_hash *rp, vault_item_cursor *cursor, passkey_credential_id *out);
+steadkey_result fido_resident_policy(const uint8_t id[32], const passkey_rp_id_hash *rp, passkey_uv_policy *policy);
+steadkey_result fido_collect_assertions(const passkey_rp_id_hash *rp, const vault_item_cursor *first,
+    uint16_t *count, passkey_credential_id **remaining);
 steadkey_result fido_find_next(const passkey_rp_id_hash *rp, vault_item_cursor *cursor, passkey_credential_id *out);
 /* Backup and state digests must fail on unreadable credentials. */
 steadkey_result fido_inventory_next(vault_item_cursor *cursor, passkey_credential_id *out);
@@ -87,12 +93,16 @@ steadkey_result fido_u2f_authenticate(const uint8_t app[32], const uint8_t chall
 steadkey_result fido_can_reset(void);
 steadkey_result fido_reset_records(void);
 steadkey_result fido_inventory(uint32_t *resident, uint32_t *estimated_remaining);
-/* Enumeration results contain only the read-only projection. Authorization
- * owns link, permission and timeout checks for both token kinds. */
+/* Only the current response may contain a blob key. Clear it after encoding. */
+typedef struct {
+    passkey_readonly_summary summary;
+    uint8_t blob_key[32];
+    bool include_key, first, more;
+} fido_cm_result;
 void fido_end_enumeration(void);
-steadkey_result fido_begin_enumeration(bool list_relying_parties, bool readonly_only, const passkey_rp_id_hash *rp,
-    uint16_t *total);
-steadkey_result fido_next_summary(passkey_readonly_summary *out, bool *first, bool *more);
+steadkey_result fido_begin_enumeration(bool list_rps, bool readonly_only, const passkey_rp_id_hash *rp,
+    uint32_t grant, uint32_t owner, uint16_t *total, fido_cm_result *result);
+steadkey_result fido_next_summary(fido_cm_result *result);
 
 /* allow_create only after freshly verifying the main PIN. Other callers
  * authenticate with an existing bound read-only token. */

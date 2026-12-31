@@ -19,10 +19,12 @@
 #include "usecase/settings.h"
 #include "mbedtls/platform_util.h"
 #include <string.h>
+#include <stdlib.h>
 
 static uint16_t cm_total;
 static struct {
     vault_item_cursor cursor;
+    passkey_credential_id *remaining;
     uint16_t next, count;
     uint8_t flags;
     uint8_t rp_hash[32], client_hash[32];
@@ -35,6 +37,10 @@ static struct {
 void steadkey_fido_clear_assertions(void)
 {
     steadkey_ctap_assertion_clear();
+    if (assertions.remaining) {
+        mbedtls_platform_zeroize(assertions.remaining, (assertions.count - 1) * sizeof(*assertions.remaining));
+        free(assertions.remaining);
+    }
     mbedtls_platform_zeroize(&assertions, sizeof(assertions));
 }
 
@@ -47,48 +53,24 @@ typedef struct {
 static steadkey_result load_assertion_row(const uint8_t *id, size_t length, const uint8_t rp_hash[32],
     bool verified, assertion_row *entry);
 
-static uint8_t cm_next_summary(cbor_writer *writer, uint8_t command)
+static uint8_t cm_response(cbor_writer *writer, uint8_t command, steadkey_result rc, fido_cm_result *result)
 {
-    passkey_readonly_summary summary;
-    bool first, more;
-    const steadkey_result rc = fido_next_summary(&summary, &first, &more);
-    if (rc == STEADKEY_CURSOR_END) {
-        steadkey_ctap_cm_clear();
-        return STEADKEY_CTAP_STATUS_NO_CREDENTIALS;
-    }
     if (rc != STEADKEY_OK) {
+        mbedtls_platform_zeroize(result, sizeof(*result));
         steadkey_ctap_cm_clear();
-        return STEADKEY_CTAP_STATUS_OTHER;
+        fido_end_enumeration();
+        return rc == STEADKEY_CURSOR_END ? STEADKEY_CTAP_STATUS_NO_CREDENTIALS : STEADKEY_CTAP_STATUS_OTHER;
     }
-    const passkey_item_summary *row = &summary.account;
+    const passkey_item_summary *row = &result->summary.account;
     if (command == 3)
-        ctap_wire_write_cm_rp(writer, row->rp, row->rp_length, row->rp_hash.bytes, first, cm_total);
-    else {
-        uint8_t blob_key[32];
-        bool include_key = false;
-        /* A read-only persistent grant must never open a private credential. */
-        if (!steadkey_ctap_cm_uses_ppuat()) {
-            passkey_item_data data = {0};
-            steadkey_result loaded = fido_find(row->id.bytes, sizeof(row->id.bytes), &row->rp_hash, true, &data);
-            if (loaded == STEADKEY_OK && data.has_large_blob_key) {
-                loaded = fido_large_blob_key(&data, blob_key);
-                include_key = loaded == STEADKEY_OK;
-            }
-            mbedtls_platform_zeroize(&data, sizeof(data));
-            if (loaded != STEADKEY_OK) {
-                mbedtls_platform_zeroize(blob_key, sizeof(blob_key));
-                steadkey_ctap_cm_clear();
-                fido_end_enumeration();
-                return STEADKEY_CTAP_STATUS_OTHER;
-            }
-        }
+        ctap_wire_write_cm_rp(writer, row->rp, row->rp_length, row->rp_hash.bytes, result->first, cm_total);
+    else
         ctap_wire_write_cm_credential(writer, row->user, row->user_length, row->name, row->name_length,
-            row->id.bytes, sizeof(row->id.bytes), summary.algorithm, summary.public_key.bytes,
-            first, cm_total, 1 + summary.uv_policy, include_key ? blob_key : NULL);
-        mbedtls_platform_zeroize(blob_key, sizeof(blob_key));
-    }
-    if (more) steadkey_ctap_cm_set_next(command);
+            row->id.bytes, sizeof(row->id.bytes), result->summary.algorithm, result->summary.public_key.bytes,
+            result->first, cm_total, 1 + result->summary.uv_policy, result->include_key ? result->blob_key : NULL);
+    if (result->more) steadkey_ctap_cm_set_next(command);
     else steadkey_ctap_cm_clear();
+    mbedtls_platform_zeroize(result, sizeof(*result));
     return STEADKEY_CTAP_STATUS_OK;
 }
 
@@ -99,6 +81,7 @@ static uint8_t credential_management(cbor_item args, cbor_writer *writer, const 
     if (decoded != STEADKEY_CTAP_STATUS_OK) return decoded;
     const uint8_t command = request.command;
     const cbor_item params = request.params;
+    fido_cm_result response = {0};
     if (command == 3 || command == 5) {
         if (!steadkey_ctap_cm_same_link(ui->pin_cache)) return STEADKEY_CTAP_STATUS_NOT_ALLOWED;
         if (!steadkey_ctap_cm_check_next(command, fido_catalog_revision())) {
@@ -107,16 +90,16 @@ static uint8_t credential_management(cbor_item args, cbor_writer *writer, const 
         }
         if (steadkey_ctap_cm_uses_ppuat()) {
             if (!steadkey_fido_cm_ppuat_continuation(ui)) return STEADKEY_CTAP_STATUS_NOT_ALLOWED;
-            return cm_next_summary(writer, command);
+            return cm_response(writer, command, fido_next_summary(&response), &response);
         }
         if (!steadkey_fido_standard_grant(ui, PERMISSION_CM, platform_time_us()) || !steadkey_ctap_cm_same_link(ui->pin_cache)) return STEADKEY_CTAP_STATUS_NOT_ALLOWED;
-        return cm_next_summary(writer, command);
+        return cm_response(writer, command, fido_next_summary(&response), &response);
     }
     bool used_ppuat = false;
     uint8_t status = steadkey_fido_cm_verify(&request, ui, &used_ppuat);
     if (status) return status;
     steadkey_ctap_cm_clear();
-    fido_end_enumeration();
+    if (command != 4) fido_end_enumeration();
     if (command <= 4) {
         cbor_item hash = cbor_key(params, 1);
         if (!used_ppuat && !steadkey_ctap_token_matches_rp(hash.data, command == 4))
@@ -129,11 +112,11 @@ static uint8_t credential_management(cbor_item args, cbor_writer *writer, const 
         }
         passkey_rp_id_hash rp;
         if (command == 4) memcpy(rp.bytes, hash.data, sizeof(rp.bytes));
-        if (fido_begin_enumeration(command == 2, used_ppuat, command == 4 ? &rp : NULL, &cm_total) != STEADKEY_OK)
-            return STEADKEY_CTAP_STATUS_OTHER;
+        const steadkey_result rc = fido_begin_enumeration(command == 2, used_ppuat, command == 4 ? &rp : NULL,
+            steadkey_ctap_token_revision(), steadkey_ctap_token_owner(), &cm_total, &response);
         const int64_t now = platform_time_us();
         steadkey_ctap_cm_start(ui->pin_cache, fido_catalog_revision(), used_ppuat, used_ppuat ? now : 0);
-        return cm_next_summary(writer, command + 1);
+        return cm_response(writer, command + 1, rc, &response);
     }
     if (command == 6 || command == 7) {
         if (steadkey_runtime_read_only()) return STEADKEY_CTAP_STATUS_NOT_ALLOWED;
@@ -544,6 +527,7 @@ static uint8_t write_assertion(assertion_row *entry, const uint8_t *cred_id, siz
 
 static uint8_t probe_assertion(const ctap_ui *ui, cbor_item allow, const uint8_t rp_hash[32], cbor_writer *writer)
 {
+    fido_probe_context request = {0};
     cbor_reader reader = cbor_children(allow);
     cbor_item descriptor;
     while (cbor_read(&reader, &descriptor)) {
@@ -553,7 +537,7 @@ static uint8_t probe_assertion(const ctap_ui *ui, cbor_item allow, const uint8_t
         passkey_rp_id_hash rp;
         memcpy(rp.bytes, rp_hash, sizeof(rp.bytes));
         passkey_uv_policy policy;
-        const steadkey_result match = fido_probe(id.data, id.length, &rp, &policy);
+        const steadkey_result match = fido_probe(&request, id.data, id.length, &rp, &policy);
         if (match == STEADKEY_ERR_RECORD_NOT_FOUND) continue;
         if (match != STEADKEY_OK) return STEADKEY_CTAP_STATUS_OTHER;
         // A supplied ID does not waive UV for either form of credential.
@@ -616,12 +600,30 @@ static uint8_t get_assertion(cbor_item args, cbor_writer *writer, const ctap_ui 
     uint16_t count = 0;
     steadkey_result found;
     if (discover) {
-        found = fido_find_next(&rp_identity, &cursor, &first);
+        found = fido_discover_next(&rp_identity, &cursor, &first);
         if (found == STEADKEY_CURSOR_END) found = STEADKEY_ERR_RECORD_NOT_FOUND;
-        if (found == STEADKEY_OK)
+        if (found == STEADKEY_OK && !touch)
             found = load_assertion_row(first.bytes, sizeof(first.bytes), rp_hash, true, &entry);
     } else {
-        found = find_credential(ui, allow, rp_hash, !button_only, &entry, &matched_id, &matched_length);
+        /* With a single resident candidate there is no alternative to
+         * select. Authenticate its proof before presence, then reopen the
+         * full record after the existing grant checks. */
+        cbor_reader list = cbor_children(allow);
+        cbor_item descriptor, id;
+        if (touch && allow.value == 1 && cbor_read(&list, &descriptor) &&
+            ctap_wire_decode_descriptor(descriptor, &id) && cbor_bytes_of(id, sizeof(first.bytes))) {
+            passkey_uv_policy policy;
+            found = fido_resident_policy(id.data, &rp_identity, &policy);
+            if (found == STEADKEY_ERR_RECORD_FORMAT_INVALID || found == STEADKEY_ERR_VAULT_RECORD_AUTHENTICATION_FAILED ||
+                found == STEADKEY_ERR_DATA_CORRUPT || found == STEADKEY_ERR_RECORD_BINDING_MISMATCH)
+                found = STEADKEY_ERR_RECORD_NOT_FOUND;
+            if (found == STEADKEY_OK && button_only && policy == PASSKEY_UV_REQUIRED)
+                found = STEADKEY_ERR_ACCESS_DENIED;
+            matched_id = id.data;
+            matched_length = id.length;
+        } else {
+            found = find_credential(ui, allow, rp_hash, !button_only, &entry, &matched_id, &matched_length);
+        }
     }
     if (found == STEADKEY_ERR_ACCESS_DENIED && button_only) return STEADKEY_CTAP_STATUS_PIN_REQUIRED;
     if (found != STEADKEY_OK) return found == STEADKEY_ERR_RECORD_NOT_FOUND ? STEADKEY_CTAP_STATUS_NO_CREDENTIALS : STEADKEY_CTAP_STATUS_OTHER;
@@ -640,14 +642,9 @@ static uint8_t get_assertion(cbor_item args, cbor_writer *writer, const ctap_ui 
         if (found == STEADKEY_ERR_ACCESS_DENIED && button_only) return STEADKEY_CTAP_STATUS_PIN_REQUIRED;
         if (found != STEADKEY_OK) return found == STEADKEY_ERR_RECORD_NOT_FOUND ? STEADKEY_CTAP_STATUS_NO_CREDENTIALS : STEADKEY_CTAP_STATUS_OTHER;
     }
+    passkey_credential_id *remaining = NULL;
     if (discover) {
-        vault_item_cursor count_cursor = cursor;
-        passkey_credential_id other;
-        count = 1;
-        steadkey_result rc;
-        while ((rc = fido_find_next(&rp_identity, &count_cursor, &other)) == STEADKEY_OK && count < UINT16_MAX)
-            ++count;
-        if (rc != STEADKEY_CURSOR_END) {
+        if (fido_collect_assertions(&rp_identity, &cursor, &count, &remaining) != STEADKEY_OK) {
             mbedtls_platform_zeroize(&entry, sizeof(entry));
             return STEADKEY_CTAP_STATUS_OTHER;
         }
@@ -659,8 +656,10 @@ static uint8_t get_assertion(cbor_item args, cbor_writer *writer, const ctap_ui 
                                  get_cred_blob, want_large_blob_key, writer, ui);
     }
     mbedtls_platform_zeroize(&entry, sizeof(entry));
-    if (status != STEADKEY_CTAP_STATUS_OK) return status;
+    if (status != STEADKEY_CTAP_STATUS_OK) { free(remaining); return status; }
     if (count > 1) {
+        steadkey_fido_clear_assertions();
+        assertions.remaining = remaining;
         assertions.cursor = cursor;
         assertions.next = 1;
         assertions.count = count;
@@ -691,7 +690,9 @@ static uint8_t next_assertion(cbor_writer *writer, const ctap_ui *ui)
     memcpy(rp.bytes, assertions.rp_hash, sizeof(rp.bytes));
     passkey_credential_id id;
     while (assertions.next < assertions.count) {
-        const steadkey_result next = fido_find_next(&rp, &assertions.cursor, &id);
+        steadkey_result next = STEADKEY_OK;
+        if (assertions.remaining) id = assertions.remaining[assertions.next - 1];
+        else next = fido_discover_next(&rp, &assertions.cursor, &id);
         if (next == STEADKEY_CURSOR_END) break;
         if (next != STEADKEY_OK) return STEADKEY_CTAP_STATUS_OTHER;
         ++assertions.next;

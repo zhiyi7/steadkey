@@ -266,7 +266,8 @@ steadkey_result vault_write_item_with_proof(const char *path, const vault_item_k
 
 static steadkey_result open_with_proof(const char *path, const vault_item_key *key,
     uint8_t *body, size_t capacity, size_t *length, const vault_item_key *proof_key,
-    uint8_t *proof, size_t proof_length, size_t body_limit)
+    uint8_t *proof, size_t proof_length, size_t body_limit,
+    vault_proof_check check, void *context)
 {
     char ns[VAULT_ITEM_NAME_BYTES + 1];
     const char *name = split_path(path, ns);
@@ -276,18 +277,28 @@ static steadkey_result open_with_proof(const char *path, const vault_item_key *k
     memset(proof, 0, proof_length);
     steadkey_result rc = raw_prepare(false);
     if (rc != STEADKEY_OK) return rc;
+    /* Bounded records fit one read. Avoid a second LittleFS stat and keep
+     * the same authenticated frame through the caller's membership check. */
+    const size_t overhead = proof_length + 2 * SEAL_OVERHEAD;
     size_t size = 0;
-    rc = raw_read(ns, name, NULL, &size);
-    if (rc != STEADKEY_OK) return rc;
-    if (size <= proof_length + 2 * SEAL_OVERHEAD || size > RAW_RECORD_MAX)
-        return STEADKEY_ERR_VAULT_ENVELOPE_FORMAT_INVALID;
-    if (size - proof_length - 2 * SEAL_OVERHEAD > body_limit)
-        return STEADKEY_ERR_RECORD_FORMAT_INVALID;
+    if (body_limit <= 1024) size = body_limit + overhead;
+    else {
+        rc = raw_read(ns, name, NULL, &size);
+        if (rc != STEADKEY_OK) return rc;
+        if (size <= overhead || size > RAW_RECORD_MAX) return STEADKEY_ERR_VAULT_ENVELOPE_FORMAT_INVALID;
+        if (size - overhead > body_limit) return STEADKEY_ERR_RECORD_FORMAT_INVALID;
+    }
     uint8_t *frame = malloc(size);
     if (!frame) return STEADKEY_ERR_NO_MEMORY;
     size_t actual = size;
     rc = raw_read(ns, name, frame, &actual);
-    if (rc == STEADKEY_OK && actual != size) rc = STEADKEY_ERR_VAULT_READ_LENGTH_MISMATCH;
+    if (rc == STEADKEY_ERR_BUFFER_TOO_SMALL) rc = STEADKEY_ERR_RECORD_FORMAT_INVALID;
+    if (rc == STEADKEY_OK && (actual > size || (body_limit > 1024 && actual != size)))
+        rc = STEADKEY_ERR_VAULT_READ_LENGTH_MISMATCH;
+    if (rc == STEADKEY_OK && (actual <= overhead || actual > RAW_RECORD_MAX))
+        rc = STEADKEY_ERR_VAULT_ENVELOPE_FORMAT_INVALID;
+    if (rc != STEADKEY_OK) { free(frame); return rc; }
+    size = actual;
     const size_t body_size = size - proof_length - SEAL_OVERHEAD;
     const size_t plain_size = body_size - SEAL_OVERHEAD;
     if (rc == STEADKEY_OK) {
@@ -296,6 +307,7 @@ static steadkey_result open_with_proof(const char *path, const vault_item_key *k
         rc = n ? crypto_status(vault_unseal(proof_key->bytes, aad, n, frame + body_size,
             size - body_size, proof, proof_length)) : STEADKEY_ERR_CRYPTO_OPERATION_FAILED;
     }
+    if (rc == STEADKEY_OK && check) rc = check(proof, context);
     if (rc == STEADKEY_OK && key) {
         if (capacity < plain_size) {
             *length = plain_size;
@@ -311,18 +323,27 @@ static steadkey_result open_with_proof(const char *path, const vault_item_key *k
     return rc;
 }
 
+steadkey_result vault_read_checked_item(const char *path, const vault_item_key *key,
+    uint8_t *body, size_t capacity, size_t *length, const vault_item_key *proof_key,
+    uint8_t *proof, size_t proof_length, vault_proof_check check, void *context)
+{
+    if (!key || !check) return STEADKEY_ERR_INVALID_ARGUMENT;
+    return open_with_proof(path, key, body, capacity, length, proof_key, proof, proof_length,
+        capacity, check, context);
+}
+
 steadkey_result vault_read_item_with_proof(const char *path, const vault_item_key *key,
     uint8_t *body, size_t capacity, size_t *length, const vault_item_key *proof_key,
     uint8_t *proof, size_t proof_length)
 {
-    return key ? open_with_proof(path, key, body, capacity, length, proof_key, proof, proof_length, capacity) :
+    return key ? open_with_proof(path, key, body, capacity, length, proof_key, proof, proof_length, capacity, NULL, NULL) :
         STEADKEY_ERR_INVALID_ARGUMENT;
 }
 
 steadkey_result vault_read_item_proof(const char *path, const vault_item_key *proof_key,
     uint8_t *proof, size_t proof_length, size_t body_limit)
 {
-    return open_with_proof(path, NULL, NULL, 0, NULL, proof_key, proof, proof_length, body_limit);
+    return open_with_proof(path, NULL, NULL, 0, NULL, proof_key, proof, proof_length, body_limit, NULL, NULL);
 }
 
 steadkey_result vault_delete_item(const char *path)

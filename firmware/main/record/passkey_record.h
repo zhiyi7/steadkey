@@ -61,14 +61,15 @@ typedef struct {
     char rp[PASSKEY_RP_ID_MAX];
     uint8_t user[PASSKEY_USER_ID_MAX], name[PASSKEY_USER_ID_MAX];
 } passkey_item_summary;
+typedef struct { uint8_t bytes[97]; } passkey_public_key;
 typedef struct {
     char area; /* a or b, selected by the caller. */
     bool strict_scan; /* Internal inventory checks require every record. */
     uint64_t storage_epoch; /* Storage view identity, not an authorization epoch. */
     const vault_item_key *body_key, *proof_key, *summary_key;
+    /* Optional trusted input for writes, independent of read-only publication. */
+    const passkey_public_key *write_public;
 } passkey_record_context;
-
-typedef struct { uint8_t bytes[97]; } passkey_public_key;
 typedef struct {
     passkey_item_summary account;
     passkey_public_key public_key;
@@ -76,6 +77,20 @@ typedef struct {
     passkey_uv_policy uv_policy;
 } passkey_readonly_summary;
 
+typedef struct {
+    passkey_item_data data;
+    passkey_public_key public_key; /* Zero tag for legacy records. */
+    uint8_t proof[PASSKEY_RECORD_PROOF_BYTES];
+} passkey_open_record;
+
+steadkey_result passkey_open_unique(const passkey_record_context *storage, const passkey_credential_id *id,
+    const passkey_rp_query *rp, passkey_open_record *row);
+steadkey_result passkey_open_next(const passkey_record_context *storage, const passkey_rp_query *rp,
+    vault_item_cursor *cursor, passkey_credential_id *id, passkey_open_record *row);
+steadkey_result passkey_check_projection(const passkey_record_context *storage,
+    const passkey_open_record *row, passkey_readonly_summary *summary);
+steadkey_result passkey_upgrade_public(const passkey_record_context *storage,
+    const passkey_open_record *row, const passkey_public_key *key);
 steadkey_result passkey_find_unique(const passkey_record_context *storage,
     const passkey_credential_id *id, const passkey_rp_query *expected_rp, passkey_item_data *out);
 /* For a generated ID, registration_rp_hash may supply the digest already
@@ -108,6 +123,6 @@ steadkey_result passkey_refresh_readonly_summary(const passkey_record_context *s
 
 /* Maximum plaintext sizes of the serialized passkey records. */
 enum { PASSKEY_BODY_WIRE_LIMIT = 6 + 32 + PASSKEY_KEY_MATERIAL_BYTES + PASSKEY_RP_ID_MAX + PASSKEY_USER_ID_MAX +
-        PASSKEY_USER_NAME_MAX + PASSKEY_CRED_BLOB_MAX,
+        PASSKEY_USER_NAME_MAX + PASSKEY_CRED_BLOB_MAX + 97,
     PASSKEY_SUMMARY_WIRE_LIMIT = PASSKEY_RECORD_PROOF_BYTES + 97 + 3 +
         PASSKEY_RP_ID_MAX + PASSKEY_USER_ID_MAX + PASSKEY_USER_NAME_MAX };

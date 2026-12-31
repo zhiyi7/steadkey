@@ -254,10 +254,13 @@ class ExtensionCases:
         # §6.8. Full credential management returns the protection policy and
         # key in fields 10/11. Exercise the same IDs as GetNextAssertion.
         manager = CredentialManagement(self.ctap, self.protocol, self.token(4))
-        rows = manager.enumerate_creds(sha256(self.rp.encode()).digest())
+        digest = sha256(self.rp.encode()).digest()
+        check(sum(rp[4] == digest for rp in manager.enumerate_rps()) == 1, "Unique resident RP")
+        rows = manager.enumerate_creds(digest)
         check(len(rows) == 3 and {row[7]["id"] for row in rows} == keys.keys(), "Credential inventory")
         for row in rows:
-            large = keys[row[7]["id"]][2]
+            registered, _, large = keys[row[7]["id"]]
+            check(row[8] == registered.public_key, "Enumeration changed the registered COSE key")
             check(type(row[10]) is int and row[10] == 1 and (11 in row) == (large is not None)
                   and row.get(11) == large,
                   "Stored default protection or key mismatch")

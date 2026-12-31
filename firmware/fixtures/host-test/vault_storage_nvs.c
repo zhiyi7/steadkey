@@ -1,4 +1,6 @@
 #include "hal/vault_storage.h"
+#include "record/steadkey_record_namespace.h"
+#include <string.h>
 
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -48,8 +50,16 @@ static steadkey_result raw_prepare(bool writing)
     return nvs_result(rc);
 }
 
+unsigned host_passkey_reads, host_passkey_writes, host_passkey_lists;
+
+static bool resident_namespace(const char *ns)
+{
+    return !strcmp(ns, "a/" STEADKEY_RECORD_NS_PASSKEY) || !strcmp(ns, "b/" STEADKEY_RECORD_NS_PASSKEY);
+}
+
 static steadkey_result raw_read(const char *ns, const char *name, void *out, size_t *length)
 {
+    if (resident_namespace(ns)) ++host_passkey_reads;
     nvs_handle_t handle;
     esp_err_t rc = nvs_open_from_partition(partition_name, ns, NVS_READONLY, &handle);
     if (rc != ESP_OK) return nvs_result(rc);
@@ -60,6 +70,7 @@ static steadkey_result raw_read(const char *ns, const char *name, void *out, siz
 
 static steadkey_result raw_commit(const char *ns, const char *name, const void *data, size_t length)
 {
+    if (resident_namespace(ns)) ++host_passkey_writes;
     nvs_handle_t handle;
     esp_err_t rc = nvs_open_from_partition(partition_name, ns, NVS_READWRITE, &handle);
     if (rc != ESP_OK) return nvs_result(rc);
@@ -110,6 +121,7 @@ static steadkey_result raw_list(const char *ns, storage_page *page);
 
 static steadkey_result raw_list(const char *ns, storage_page *page)
 {
+    if (resident_namespace(ns)) ++host_passkey_lists;
     nvs_handle_t handle;
     esp_err_t rc = nvs_open_from_partition(partition_name, ns, NVS_READONLY, &handle);
     if (rc != ESP_OK) return nvs_result(rc);

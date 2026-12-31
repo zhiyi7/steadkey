@@ -206,6 +206,14 @@ bool pin_vault_is_unlocked(void)
     return session.open;
 }
 
+steadkey_result pin_vault_session_area(vault_item_area *area)
+{
+    if (!area) return STEADKEY_ERR_INVALID_ARGUMENT;
+    if (!session.open) return STEADKEY_ERR_ACCESS_DENIED;
+    *area = session.area;
+    return STEADKEY_OK;
+}
+
 steadkey_result pin_vault_copy_key(vault_item_key *out, vault_item_area *area)
 {
     if (!out) return STEADKEY_ERR_INVALID_ARGUMENT;

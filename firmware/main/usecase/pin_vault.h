@@ -25,6 +25,8 @@ bool pin_vault_is_configured(void);
 steadkey_result pin_vault_set_initial(const uint8_t padded_pin[64]);
 bool pin_vault_is_unlocked(void);
 void pin_vault_lock(void);
+steadkey_result pin_vault_session_area(vault_item_area *area);
+
 steadkey_result pin_vault_copy_key(vault_item_key *out, vault_item_area *area);
 
 steadkey_result pin_vault_restore(pin_input_material *material);

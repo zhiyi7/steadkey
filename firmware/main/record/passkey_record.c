@@ -21,7 +21,7 @@ enum {
     BODY_MAX = PASSKEY_BODY_WIRE_LIMIT,
     META_FIXED = PROOF_SIZE + 65 + 3,
     META_MAX = PASSKEY_SUMMARY_WIRE_LIMIT,
-    FLAG_BE = 1, FLAG_BS = 2, FLAG_LARGE = 4, FLAG_HMAC = 8,
+    FLAG_BE = 1, FLAG_BS = 2, FLAG_LARGE = 4, FLAG_HMAC = 8, FLAG_PUBLIC = 16,
 };
 
 /* Callers supply the selected active area and keys before entering
@@ -106,8 +106,13 @@ static steadkey_result resolve_rp(const passkey_rp_query *query, passkey_rp_id_h
         STEADKEY_OK : STEADKEY_ERR_CRYPTO_OPERATION_FAILED;
 }
 
+static size_t public_size(passkey_algorithm algorithm)
+{
+    return passkey_is_ed25519(algorithm) ? 32 : algorithm == PASSKEY_ES384 ? 97 : 65;
+}
+
 static size_t encode_body(const passkey_item_data *data, const passkey_credential_id *id,
-    uint8_t body[BODY_MAX])
+    const passkey_public_key *key, uint8_t body[BODY_MAX])
 {
     body[0] = passkey_algorithm_tag(data->algorithm);
     body[1] = credential_flags(data);
@@ -122,15 +127,22 @@ static size_t encode_body(const passkey_item_data *data, const passkey_credentia
     memcpy(body + n, data->user_id, data->user_id_length); n += data->user_id_length;
     memcpy(body + n, data->user_name, data->user_name_length); n += data->user_name_length;
     memcpy(body + n, data->cred_blob, data->cred_blob_length); n += data->cred_blob_length;
+    if (key) {
+        body[1] |= FLAG_PUBLIC;
+        const size_t size = public_size(data->algorithm);
+        memcpy(body + n, key->bytes + passkey_is_ed25519(data->algorithm), size);
+        n += size;
+    }
     return n;
 }
 
 static steadkey_result decode_body(const uint8_t *body, size_t n, const uint8_t proof[PROOF_SIZE],
-    passkey_item_data *out)
+    passkey_item_data *out, passkey_public_key *key)
 {
-    if (n < BODY_HEADER || !passkey_from_tag(body[0]) || (body[1] & ~(FLAG_BE | FLAG_BS | FLAG_LARGE | FLAG_HMAC)) ||
+    if (n < BODY_HEADER || !passkey_from_tag(body[0]) || (body[1] & ~(FLAG_BE | FLAG_BS | FLAG_LARGE | FLAG_HMAC | FLAG_PUBLIC)) ||
         !valid_lengths(body[2], body[3], body[4]) || body[5] > PASSKEY_CRED_BLOB_MAX ||
-        n != BODY_HEADER + passkey_key_bytes(passkey_from_tag(body[0])) + (size_t)body[2] + body[3] + body[4] + body[5])
+        n != BODY_HEADER + passkey_key_bytes(passkey_from_tag(body[0])) + (size_t)body[2] + body[3] + body[4] + body[5] +
+            ((body[1] & FLAG_PUBLIC) ? public_size(passkey_from_tag(body[0])) : 0))
         return STEADKEY_ERR_RECORD_FORMAT_INVALID;
     if (mbedtls_ct_memcmp(body + 6, proof, ID_BYTES)) return STEADKEY_ERR_RECORD_BINDING_MISMATCH;
     *out = (passkey_item_data){.algorithm = passkey_from_tag(body[0]),
@@ -145,6 +157,16 @@ static steadkey_result decode_body(const uint8_t *body, size_t n, const uint8_t 
     memcpy(out->user_id, body + i, body[3]); i += body[3];
     memcpy(out->user_name, body + i, body[4]); i += body[4];
     memcpy(out->cred_blob, body + i, body[5]);
+    if (key) *key = (passkey_public_key){0};
+    if (body[1] & FLAG_PUBLIC) {
+        const bool ed = passkey_is_ed25519(out->algorithm);
+        const size_t size = public_size(out->algorithm);
+        if (!ed && body[n - size] != 4) return STEADKEY_ERR_RECORD_FORMAT_INVALID;
+        if (key) {
+            if (ed) key->bytes[0] = PASSKEY_EDDSA_PUBKEY_TAG;
+            memcpy(key->bytes + ed, body + n - size, size);
+        }
+    }
     uint8_t hash[RP_BYTES];
     const steadkey_result rc = hash_rp(out, hash);
     return rc != STEADKEY_OK ? rc :
@@ -189,27 +211,78 @@ static steadkey_result read_body(const passkey_record_context *storage, const ui
     steadkey_result rc = vault_read_item_with_proof(path, storage->body_key, body, sizeof(body), &n,
         storage->proof_key, actual, PROOF_SIZE);
     if (rc == STEADKEY_OK && mbedtls_ct_memcmp(proof, actual, PROOF_SIZE)) rc = STEADKEY_ERR_STALE_CURSOR;
-    if (rc == STEADKEY_OK) rc = decode_body(body, n, proof, data);
+    if (rc == STEADKEY_OK) rc = decode_body(body, n, proof, data, NULL);
     mbedtls_platform_zeroize(body, sizeof(body));
     if (rc != STEADKEY_OK) mbedtls_platform_zeroize(data, sizeof(*data));
     if (rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) return STEADKEY_ERR_RECORD_NOT_FOUND;
     return rc == STEADKEY_ERR_BUFFER_TOO_SMALL ? STEADKEY_ERR_RECORD_FORMAT_INVALID : rc;
 }
 
-steadkey_result passkey_find_unique(const passkey_record_context *storage,
-    const passkey_credential_id *id, const passkey_rp_query *expected_rp, passkey_item_data *out)
+typedef struct {
+    const uint8_t *name;
+    const passkey_credential_id *id;
+    const passkey_rp_id_hash *rp;
+} membership;
+
+static steadkey_result check_membership(const uint8_t *proof, void *opaque)
+{
+    const membership *match = opaque;
+    if (!record_is_alnum(proof, ID_BYTES) || !steadkey_read_be32(proof + PROOF_REV))
+        return STEADKEY_ERR_RECORD_FORMAT_INVALID;
+    if (memcmp(proof, match->name, SHORT_BYTES)) return STEADKEY_ERR_RECORD_BINDING_MISMATCH;
+    if ((match->id && mbedtls_ct_memcmp(match->id->bytes, proof, ID_BYTES)) ||
+        (match->rp && mbedtls_ct_memcmp(match->rp->bytes, proof + PROOF_RP, RP_BYTES)))
+        return STEADKEY_ERR_RECORD_NOT_FOUND;
+    return STEADKEY_OK;
+}
+
+static steadkey_result open_member(const passkey_record_context *storage, membership match,
+    passkey_item_data *out, passkey_public_key *key, uint8_t proof[PROOF_SIZE])
+{
+    char path[PATH_BYTES];
+    uint8_t body[BODY_MAX];
+    size_t n = 0;
+    record_path(storage, path, STEADKEY_RECORD_NS_PASSKEY, match.name);
+    steadkey_result rc = vault_read_checked_item(path, storage->body_key, body, sizeof(body), &n,
+        storage->proof_key, proof, PROOF_SIZE, check_membership, &match);
+    if (rc == STEADKEY_OK) rc = decode_body(body, n, proof, out, key);
+    mbedtls_platform_zeroize(body, sizeof(body));
+    if (rc != STEADKEY_OK) mbedtls_platform_zeroize(out, sizeof(*out));
+    return rc;
+}
+
+static steadkey_result find_member(const passkey_record_context *storage, const passkey_credential_id *id,
+    const passkey_rp_query *expected_rp, passkey_item_data *out, passkey_public_key *key, uint8_t *proof)
 {
     if (!out) return STEADKEY_ERR_INVALID_ARGUMENT;
     mbedtls_platform_zeroize(out, sizeof(*out));
-    if (!valid_context(storage) || !storage->proof_key || !storage->body_key)
-        return STEADKEY_ERR_INVALID_ARGUMENT;
+    if (!valid_context(storage) || !storage->proof_key || !storage->body_key || !id ||
+        !record_is_alnum(id->bytes, ID_BYTES)) return STEADKEY_ERR_INVALID_ARGUMENT;
     passkey_rp_id_hash rp;
-    steadkey_result rc = expected_rp ? resolve_rp(expected_rp, &rp) : STEADKEY_OK;
+    if (expected_rp) {
+        steadkey_result rc = resolve_rp(expected_rp, &rp);
+        if (rc != STEADKEY_OK) return rc;
+        char prefix[RP_PREFIX + 1];
+        rp_prefix(rp.bytes, prefix);
+        if (memcmp(id->bytes, prefix, RP_PREFIX)) return STEADKEY_ERR_RECORD_NOT_FOUND;
+    }
+    membership match = {id->bytes, id, expected_rp ? &rp : NULL};
+    steadkey_result rc = open_member(storage, match, out, key, proof);
+    return rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND ? STEADKEY_ERR_RECORD_NOT_FOUND : rc;
+}
+
+steadkey_result passkey_find_unique(const passkey_record_context *storage,
+    const passkey_credential_id *id, const passkey_rp_query *expected_rp, passkey_item_data *out)
+{
     uint8_t proof[PROOF_SIZE];
-    if (rc == STEADKEY_OK) rc = match_proof(storage, id, expected_rp ? &rp : NULL, proof);
-    if (rc == STEADKEY_OK) rc = read_body(storage, proof, out);
-    if (rc != STEADKEY_OK) mbedtls_platform_zeroize(out, sizeof(*out));
-    return rc;
+    return find_member(storage, id, expected_rp, out, NULL, proof);
+}
+
+steadkey_result passkey_open_unique(const passkey_record_context *storage, const passkey_credential_id *id,
+    const passkey_rp_query *rp, passkey_open_record *row)
+{
+    if (!row) return STEADKEY_ERR_INVALID_ARGUMENT;
+    return find_member(storage, id, rp, &row->data, &row->public_key, row->proof);
 }
 
 steadkey_result passkey_probe_item(const passkey_record_context *storage,
@@ -298,6 +371,14 @@ static steadkey_result load_summary(const passkey_record_context *storage, const
     return STEADKEY_OK;
 }
 
+steadkey_result passkey_check_projection(const passkey_record_context *storage,
+    const passkey_open_record *row, passkey_readonly_summary *summary)
+{
+    if (!valid_context(storage) || !storage->summary_key || !row || !summary)
+        return STEADKEY_ERR_INVALID_ARGUMENT;
+    return load_summary(storage, row->proof, summary);
+}
+
 steadkey_result passkey_summary_find_unique(const passkey_record_context *storage,
     const passkey_credential_id *id, passkey_readonly_summary *out)
 {
@@ -325,8 +406,9 @@ steadkey_result passkey_refresh_readonly_summary(const passkey_record_context *s
     return rc;
 }
 
-steadkey_result passkey_find_many(const passkey_record_context *storage,
-    const passkey_rp_query *expected_rp, vault_item_cursor *cursor, passkey_credential_id *out)
+static steadkey_result scan_next(const passkey_record_context *storage,
+    const passkey_rp_query *expected_rp, vault_item_cursor *cursor, passkey_credential_id *out,
+    passkey_open_record *row)
 {
     if (!cursor || !out || !valid_context(storage) || !storage->storage_epoch || !storage->proof_key)
         return STEADKEY_ERR_INVALID_ARGUMENT;
@@ -356,9 +438,17 @@ steadkey_result passkey_find_many(const passkey_record_context *storage,
             *cursor = next;
             continue;
         }
-        uint8_t proof[PROOF_SIZE];
-        rc = strlen(candidate.text) == SHORT_BYTES && record_is_alnum((const uint8_t *)candidate.text, SHORT_BYTES)
-            ? get_proof(storage, (const uint8_t *)candidate.text, proof) : STEADKEY_ERR_RECORD_FORMAT_INVALID;
+        uint8_t local[PROOF_SIZE];
+        uint8_t *proof = row ? row->proof : local;
+        const uint8_t *name = (const uint8_t *)candidate.text;
+        if (strlen(candidate.text) != SHORT_BYTES || !record_is_alnum(name, SHORT_BYTES))
+            rc = STEADKEY_ERR_RECORD_FORMAT_INVALID;
+        else if (row) {
+            const membership match = {name, NULL, filter};
+            rc = open_member(storage, match, &row->data, &row->public_key, proof);
+            if (rc == STEADKEY_ERR_RECORD_NOT_FOUND) { *cursor = next; continue; }
+            if (rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) return STEADKEY_ERR_STALE_CURSOR;
+        } else rc = get_proof(storage, name, proof);
         if (rc != STEADKEY_OK) {
             if (record_is_damaged(rc)) {
                 /* A strict exporter needs the failing position to report an
@@ -377,6 +467,20 @@ steadkey_result passkey_find_many(const passkey_record_context *storage,
         *cursor = next;
         return STEADKEY_OK;
     }
+}
+
+steadkey_result passkey_find_many(const passkey_record_context *storage,
+    const passkey_rp_query *rp, vault_item_cursor *cursor, passkey_credential_id *out)
+{
+    return scan_next(storage, rp, cursor, out, NULL);
+}
+
+steadkey_result passkey_open_next(const passkey_record_context *storage, const passkey_rp_query *rp,
+    vault_item_cursor *cursor, passkey_credential_id *id, passkey_open_record *row)
+{
+    if (!row || !storage || !storage->body_key) return STEADKEY_ERR_INVALID_ARGUMENT;
+    mbedtls_platform_zeroize(row, sizeof(*row));
+    return scan_next(storage, rp, cursor, id, row);
 }
 
 static steadkey_result vacant(const passkey_record_context *storage, const passkey_credential_id *id,
@@ -436,11 +540,32 @@ static steadkey_result write_body(const passkey_record_context *storage, const p
     uint8_t body[BODY_MAX];
     char path[PATH_BYTES];
     record_path(storage, path, STEADKEY_RECORD_NS_PASSKEY, id->bytes);
-    const size_t n = encode_body(data, id, body);
+    const passkey_public_key *key = storage->write_public;
+    if (key && key->bytes[0] != (passkey_is_ed25519(data->algorithm) ? PASSKEY_EDDSA_PUBKEY_TAG : 4))
+        return STEADKEY_ERR_INVALID_ARGUMENT;
+    const size_t n = encode_body(data, id, key, body);
     const steadkey_result rc = vault_write_item_with_proof(path, storage->body_key, body, n,
         storage->proof_key, proof, PROOF_SIZE);
     mbedtls_platform_zeroize(body, sizeof(body));
     return rc;
+}
+
+steadkey_result passkey_upgrade_public(const passkey_record_context *storage,
+    const passkey_open_record *row, const passkey_public_key *key)
+{
+    if (!valid_context(storage) || !row || !key || !storage->body_key || !storage->proof_key ||
+        row->public_key.bytes[0]) return STEADKEY_ERR_INVALID_ARGUMENT;
+    passkey_credential_id id;
+    memcpy(id.bytes, row->proof, ID_BYTES);
+    uint8_t proof[PROOF_SIZE];
+    const steadkey_result rc = match_proof(storage, &id, NULL, proof);
+    if (rc != STEADKEY_OK) return rc;
+    if (mbedtls_ct_memcmp(proof, row->proof, PROOF_SIZE)) return STEADKEY_ERR_STALE_CURSOR;
+    /* This is a representation-only rewrite. Keep the logical stamp and
+     * any published projection intact. The HAL reseals both segments. */
+    passkey_record_context target = *storage;
+    target.write_public = key;
+    return write_body(&target, &id, &row->data, proof);
 }
 
 static steadkey_result persist(const passkey_record_context *storage, const passkey_credential_id *id,

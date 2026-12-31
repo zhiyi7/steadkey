@@ -1,4 +1,5 @@
 #include "fido.h"
+#include "bootstrap.h"
 #include "pin_vault.h"
 #include "record/banked_record.h"
 #include "record/record_utils.h"
@@ -32,6 +33,7 @@ static void catalog_changed(void)
 {
     (void)fido_catalog_revision();
     if (++catalog_revision == 0) ++catalog_revision;
+    fido_end_enumeration();
 }
 
 static steadkey_result open_records(bool need_pin, fido_records *out)
@@ -228,6 +230,7 @@ steadkey_result fido_register_with_hmac(const passkey_item_data *attributes, con
             bool replace;
             rc = resident_target(&access.storage, &row, rp_hash, &target, &replace);
             if (rc == STEADKEY_OK) {
+                access.storage.write_public = public_key;
                 rc = replace ? passkey_replace(&access.storage, &target, &row, public_key, project, &saved) :
                     passkey_create(&access.storage, NULL, &row, rp_hash, project ? public_key : NULL, &saved);
             }
@@ -278,6 +281,7 @@ steadkey_result fido_create_resident(const passkey_credential_id *id, const pass
         fido_ppuat_data token = {0};
         const bool readonly = fido_read_ppuat(false, &token) == STEADKEY_OK;
         mbedtls_platform_zeroize(&token, sizeof(token));
+        access.storage.write_public = &public_key;
         rc = passkey_create(&access.storage, id, row, NULL, readonly ? &public_key : NULL, &written);
         if (rc == STEADKEY_OK) catalog_changed();
     }
@@ -322,9 +326,10 @@ steadkey_result fido_find(const uint8_t *id, size_t length, const passkey_rp_id_
     return rc;
 }
 
-steadkey_result fido_probe(const uint8_t *id, size_t length, const passkey_rp_id_hash *rp, passkey_uv_policy *policy)
+steadkey_result fido_probe(fido_probe_context *request, const uint8_t *id, size_t length,
+    const passkey_rp_id_hash *rp, passkey_uv_policy *policy)
 {
-    if (!id || !rp || !policy) return STEADKEY_ERR_INVALID_ARGUMENT;
+    if (!request || !id || !rp || !policy) return STEADKEY_ERR_INVALID_ARGUMENT;
     if (length == FIDO_U2F_HANDLE_BYTES) {
         const steadkey_result rc = fido_u2f_check(rp->bytes, id);
         if (rc == STEADKEY_OK) *policy = PASSKEY_UV_OPTIONAL;
@@ -342,9 +347,85 @@ steadkey_result fido_probe(const uint8_t *id, size_t length, const passkey_rp_id
     passkey_credential_id resident;
     memcpy(resident.bytes, id, sizeof(resident.bytes));
     const passkey_rp_query query = rp_query(rp);
-    steadkey_result rc = open_records(false, &access);
+    steadkey_result rc;
+    if (!request->area) {
+        rc = open_records(false, &access);
+        if (rc == STEADKEY_OK) request->area = access.storage.area;
+    } else {
+        rc = record_passkey_proof_key(&access.proof);
+        access.storage = (passkey_record_context){.area = request->area, .proof_key = &access.proof};
+    }
     if (rc == STEADKEY_OK) rc = passkey_probe_item(&access.storage, &resident, &query, policy);
     mbedtls_platform_zeroize(&access, sizeof(access));
+    return rc;
+}
+
+/* Interactive assertions already own an unlocked PIN session. Before
+ * presence only the authenticated membership proof is needed. */
+static steadkey_result assertion_access(fido_records *access)
+{
+    vault_item_area area;
+    steadkey_result rc = pin_vault_session_area(&area);
+    if (rc == STEADKEY_OK) rc = record_passkey_proof_key(&access->proof);
+    if (rc == STEADKEY_OK) access->storage = (passkey_record_context){
+        .area = area == VAULT_AREA_PRIMARY ? 'a' : 'b', .storage_epoch = fido_catalog_revision(),
+        .proof_key = &access->proof};
+    return rc;
+}
+
+steadkey_result fido_resident_policy(const uint8_t id[32], const passkey_rp_id_hash *rp, passkey_uv_policy *policy)
+{
+    if (!record_is_alnum(id, 32)) return STEADKEY_ERR_RECORD_NOT_FOUND;
+    fido_records access = {0};
+    passkey_credential_id resident;
+    memcpy(resident.bytes, id, sizeof(resident.bytes));
+    const passkey_rp_query query = rp_query(rp);
+    steadkey_result rc = assertion_access(&access);
+    if (rc == STEADKEY_OK) rc = passkey_probe_item(&access.storage, &resident, &query, policy);
+    mbedtls_platform_zeroize(&access, sizeof(access));
+    return rc;
+}
+
+steadkey_result fido_discover_next(const passkey_rp_id_hash *rp, vault_item_cursor *cursor, passkey_credential_id *out)
+{
+    fido_records access = {0};
+    const passkey_rp_query query = rp_query(rp);
+    steadkey_result rc = assertion_access(&access);
+    if (rc == STEADKEY_OK) rc = passkey_find_many(&access.storage, &query, cursor, out);
+    mbedtls_platform_zeroize(&access, sizeof(access));
+    return rc;
+}
+
+steadkey_result fido_collect_assertions(const passkey_rp_id_hash *rp, const vault_item_cursor *first,
+    uint16_t *count, passkey_credential_id **remaining)
+{
+    fido_records access = {0};
+    const passkey_rp_query query = rp_query(rp);
+    vault_item_cursor cursor = *first;
+    *count = 1;
+    *remaining = NULL;
+    steadkey_result rc = assertion_access(&access);
+    /* Keep at most 1 KiB of candidate IDs. On allocation failure or a larger
+     * result, the original cursor remains valid for GetNextAssertion. */
+    size_t capacity = 0;
+    while (rc == STEADKEY_OK) {
+        passkey_credential_id id;
+        rc = passkey_find_many(&access.storage, &query, &cursor, &id);
+        if (rc != STEADKEY_OK) break;
+        if (*count == UINT16_MAX) { rc = STEADKEY_ERR_VAULT_NAMESPACE_COUNT_LIMIT_REACHED; break; }
+        if (*count == 1 || (*remaining && *count > capacity)) {
+            capacity = capacity ? capacity * 2 : 2;
+            void *p = capacity <= 32 ? realloc(*remaining, capacity * sizeof(id)) : NULL;
+            if (!p) free(*remaining);
+            *remaining = p;
+        }
+        if (*remaining) (*remaining)[*count - 1] = id;
+        ++*count;
+    }
+    mbedtls_platform_zeroize(&access, sizeof(access));
+    if (rc == STEADKEY_CURSOR_END) return STEADKEY_OK;
+    free(*remaining);
+    *remaining = NULL;
     return rc;
 }
 
@@ -370,7 +451,19 @@ steadkey_result fido_inventory_next(vault_item_cursor *cursor, passkey_credentia
     return find_next(NULL, cursor, out, true);
 }
 
-steadkey_result fido_find_summary(const passkey_credential_id *id, bool readonly_only, passkey_readonly_summary *out)
+static void project_account(const passkey_credential_id *id, const passkey_item_data *row,
+    const passkey_rp_id_hash *rp, passkey_readonly_summary *out)
+{
+    *out = (passkey_readonly_summary){.account = {.id = *id, .rp_hash = *rp, .rp_length = row->rp_id_length,
+        .user_length = row->user_id_length, .name_length = row->user_name_length},
+        .algorithm = row->algorithm, .uv_policy = row->uv_policy};
+    memcpy(out->account.rp, row->rp_id, row->rp_id_length);
+    memcpy(out->account.user, row->user_id, row->user_id_length);
+    memcpy(out->account.name, row->user_name, row->user_name_length);
+}
+
+static steadkey_result find_projection(const passkey_credential_id *id, bool readonly_only,
+    bool need_public, passkey_readonly_summary *out)
 {
     fido_records access = {0};
     steadkey_result rc = open_records(false, &access);
@@ -381,18 +474,18 @@ steadkey_result fido_find_summary(const passkey_credential_id *id, bool readonly
     passkey_item_data row = {0};
     rc = fido_find(id->bytes, sizeof(id->bytes), NULL, true, &row);
     if (rc == STEADKEY_OK) {
-        *out = (passkey_readonly_summary){.account = {.id = *id, .rp_length = row.rp_id_length,
-            .user_length = row.user_id_length, .name_length = row.user_name_length},
-            .algorithm = row.algorithm, .uv_policy = row.uv_policy};
-        memcpy(out->account.rp, row.rp_id, row.rp_id_length);
-        memcpy(out->account.user, row.user_id, row.user_id_length);
-        memcpy(out->account.name, row.user_name, row.user_name_length);
-        rc = steadkey_crypto_result(steadkey_sha256(row.rp_id, row.rp_id_length, out->account.rp_hash.bytes));
-        if (rc == STEADKEY_OK)
-            rc = passkey_public_from_row(&row, &out->public_key);
+        passkey_rp_id_hash hash;
+        rc = steadkey_crypto_result(steadkey_sha256(row.rp_id, row.rp_id_length, hash.bytes));
+        if (rc == STEADKEY_OK) project_account(id, &row, &hash, out);
+        if (rc == STEADKEY_OK && need_public) rc = passkey_public_from_row(&row, &out->public_key);
     }
     mbedtls_platform_zeroize(&row, sizeof(row));
     return rc;
+}
+
+steadkey_result fido_find_summary(const passkey_credential_id *id, bool readonly_only, passkey_readonly_summary *out)
+{
+    return find_projection(id, readonly_only, true, out);
 }
 
 steadkey_result fido_delete_credential(const passkey_credential_id *id)
@@ -423,7 +516,10 @@ steadkey_result fido_update_user(const passkey_credential_id *id, const uint8_t 
     if (rc == STEADKEY_OK && name) {
         if (name_length) memcpy(row.user_name, name, name_length);
         row.user_name_length = (uint8_t)name_length;
-        rc = passkey_update(&access.storage, id, &row, NULL, &saved);
+        passkey_public_key key;
+        rc = passkey_public_from_row(&row, &key);
+        access.storage.write_public = &key;
+        if (rc == STEADKEY_OK) rc = passkey_update(&access.storage, id, &row, NULL, &saved);
         catalog_changed();
     }
     mbedtls_platform_zeroize(&row, sizeof(row));
@@ -757,7 +853,11 @@ static steadkey_result project_managed_passkey(const passkey_credential_id *id, 
     passkey_item_data row = {0};
     passkey_readonly_summary summary;
     steadkey_result rc = fido_find(id->bytes, sizeof(id->bytes), NULL, true, &row);
-    if (rc == STEADKEY_OK) rc = fido_find_summary(id, false, &summary);
+    if (rc == STEADKEY_OK) {
+        rc = find_projection(id, true, false, &summary);
+        if (rc == STEADKEY_ERR_PASSKEY_SUMMARY_NOT_FOUND)
+            rc = steadkey_crypto_result(steadkey_sha256(row.rp_id, row.rp_id_length, summary.account.rp_hash.bytes));
+    }
     if (rc == STEADKEY_OK) {
         *out = (fido_managed_passkey){.id = *id, .rp_hash = summary.account.rp_hash,
             .rp_length = row.rp_id_length, .name_length = row.user_name_length};
@@ -850,7 +950,7 @@ steadkey_result fido_catalog_next(fido_passkey_page *page, uint16_t *ordinal, fi
         passkey_readonly_summary summary;
         /* The Mac grant already requires the active main-PIN session. It is not
          * the standard CTAP persistent token, which never opens the body. */
-        rc = fido_find_summary(&id, false, &summary);
+        rc = find_projection(&id, false, false, &summary);
         if (rc == STEADKEY_ERR_PASSKEY_SUMMARY_NOT_FOUND || record_is_damaged(rc) ||
             rc == STEADKEY_ERR_PASSKEY_CURRENT_SUMMARY_UNAVAILABLE) continue;
         if (rc != STEADKEY_OK) return rc;
@@ -865,78 +965,271 @@ steadkey_result fido_catalog_next(fido_passkey_page *page, uint16_t *ordinal, fi
     return rc;
 }
 
+/* Only IDs are shared between RP and credential enumeration under one
+ * standard grant. They are lookup hints, never evidence of membership. */
+enum { CM_INDEX_BUDGET = 4096, CM_RP_BUDGET = 4096 };
 static struct {
     passkey_credential_id *ids;
-    uint16_t next, count;
+    uint32_t revision, grant, owner;
+    uint16_t count;
+    char area;
+} directory;
+
+static struct {
+    passkey_credential_id *ids;
+    uint8_t *names;
+    size_t used, offset;
+    uint16_t next, count, capacity;
     uint32_t revision;
-    bool readonly_only;
+    bool readonly_only, list_rps, no_projection, names_full;
+    size_t name_capacity;
+    passkey_rp_id_hash rp;
 } enumeration;
 
-void fido_end_enumeration(void)
+static void close_page(void)
 {
+    if (enumeration.names) mbedtls_platform_zeroize(enumeration.names, enumeration.used);
+    if (enumeration.ids) mbedtls_platform_zeroize(enumeration.ids, enumeration.capacity * sizeof(*enumeration.ids));
+    free(enumeration.names);
     free(enumeration.ids);
     memset(&enumeration, 0, sizeof(enumeration));
 }
 
-steadkey_result fido_begin_enumeration(bool list_rps, bool readonly_only, const passkey_rp_id_hash *rp, uint16_t *total)
+static void close_directory(void)
 {
-    if (!total || (!list_rps && !rp)) return STEADKEY_ERR_INVALID_ARGUMENT;
-    fido_end_enumeration();
-    vault_item_area area;
-    uint32_t resident = 0;
-    steadkey_result rc = pin_check_find_active_area(&area);
-    if (rc == STEADKEY_ERR_PIN_CHECK_RECORD_NOT_FOUND) { *total = 0; return STEADKEY_OK; }
-    if (rc == STEADKEY_OK)
-        rc = record_banked_count(RECORD_BANK_PASSKEY, area == VAULT_AREA_PRIMARY ? 'a' : 'b', &resident);
-    if (rc != STEADKEY_OK) return rc;
-    if (!resident) { *total = 0; return STEADKEY_OK; }
-    if (resident > UINT16_MAX) return STEADKEY_ERR_VAULT_NAMESPACE_COUNT_LIMIT_REACHED;
+    if (directory.ids) mbedtls_platform_zeroize(directory.ids, directory.count * sizeof(*directory.ids));
+    free(directory.ids);
+    memset(&directory, 0, sizeof(directory));
+}
 
-    passkey_credential_id *ids = calloc(resident, sizeof(*ids));
-    passkey_rp_id_hash *hashes = list_rps ? calloc(resident, sizeof(*hashes)) : NULL;
-    if (!ids || (list_rps && !hashes)) { free(ids); free(hashes); return STEADKEY_ERR_NO_MEMORY; }
+void fido_end_enumeration(void)
+{
+    close_page();
+    close_directory();
+}
 
-    vault_item_cursor cursor = {0};
-    passkey_credential_id id;
-    uint16_t count = 0;
-    while ((rc = fido_find_next(rp, &cursor, &id)) == STEADKEY_OK) {
-        passkey_readonly_summary row;
-        rc = fido_find_summary(&id, readonly_only, &row);
-        if (rc == STEADKEY_ERR_PASSKEY_SUMMARY_NOT_FOUND || record_is_damaged(rc) ||
-            rc == STEADKEY_ERR_PASSKEY_CURRENT_SUMMARY_UNAVAILABLE) continue;
-        if (rc != STEADKEY_OK) break;
-        uint16_t i = 0;
-        for (; list_rps && i < count; ++i)
-            if (!memcmp(row.account.rp_hash.bytes, hashes[i].bytes, sizeof(hashes[i].bytes))) break;
-        if (list_rps && i != count) continue;
-        if (count >= resident) { rc = STEADKEY_ERR_STALE_CURSOR; break; }
-        if (list_rps) hashes[count] = row.account.rp_hash;
-        ids[count++] = id;
+static steadkey_result append_id(const passkey_credential_id *id)
+{
+    if (enumeration.count == UINT16_MAX) return STEADKEY_ERR_VAULT_NAMESPACE_COUNT_LIMIT_REACHED;
+    if (enumeration.count == enumeration.capacity) {
+        unsigned n = enumeration.capacity ? 2u * enumeration.capacity : 4;
+        if (n > UINT16_MAX) n = UINT16_MAX;
+        void *ids = realloc(enumeration.ids, n * sizeof(*enumeration.ids));
+        if (!ids) return STEADKEY_ERR_NO_MEMORY;
+        enumeration.ids = ids;
+        enumeration.capacity = (uint16_t)n;
     }
-    free(hashes);
-    if (rc != STEADKEY_CURSOR_END) { free(ids); return rc; }
-    enumeration.ids = ids;
-    enumeration.count = *total = count;
-    enumeration.revision = fido_catalog_revision();
-    enumeration.readonly_only = readonly_only;
+    enumeration.ids[enumeration.count++] = *id;
     return STEADKEY_OK;
 }
 
-steadkey_result fido_next_summary(passkey_readonly_summary *out, bool *first, bool *more)
+/* The packed prefix holds only RP names. When it fills, continue with
+ * ID-only entries. The optional cache must never truncate a response. */
+static void remember_rp(const passkey_item_summary *account)
 {
-    if (!out || !first || !more) return STEADKEY_ERR_INVALID_ARGUMENT;
-    if (!enumeration.ids) return STEADKEY_CURSOR_END;
-    if (enumeration.revision != fido_catalog_revision()) {
-        fido_end_enumeration();
-        return STEADKEY_ERR_STALE_CURSOR;
+    size_t n = enumeration.used;
+    if (enumeration.names_full || n + 1 + account->rp_length > enumeration.name_capacity) {
+        enumeration.names_full = true;
+        return;
     }
-    if (enumeration.next >= enumeration.count) { fido_end_enumeration(); return STEADKEY_CURSOR_END; }
-    const steadkey_result rc = fido_find_summary(&enumeration.ids[enumeration.next], enumeration.readonly_only, out);
-    if (rc != STEADKEY_OK) { fido_end_enumeration(); return rc; }
-    *first = enumeration.next == 0;
-    *more = ++enumeration.next < enumeration.count;
-    if (!*more) fido_end_enumeration();
+    enumeration.names[n++] = (uint8_t)account->rp_length;
+    memcpy(enumeration.names + n, account->rp, account->rp_length);
+    enumeration.used = n + account->rp_length;
+}
+
+static steadkey_result cm_project(const passkey_record_context *storage, const passkey_credential_id *id,
+    const passkey_open_record *row, passkey_readonly_summary *summary)
+{
+    if (!enumeration.no_projection) {
+        steadkey_result rc = passkey_check_projection(storage, row, summary);
+        if (rc != STEADKEY_ERR_PASSKEY_SUMMARY_NOT_FOUND) return rc;
+    }
+    passkey_rp_id_hash hash;
+    memcpy(hash.bytes, row->proof + sizeof(id->bytes), sizeof(hash.bytes));
+    project_account(id, &row->data, &hash, summary);
+    summary->public_key = row->public_key;
     return STEADKEY_OK;
+}
+
+static steadkey_result cm_complete(const passkey_open_record *row, fido_cm_result *result)
+{
+    steadkey_result rc = STEADKEY_OK;
+    if (!row->public_key.bytes[0])
+        rc = passkey_public_from_row(&row->data, &result->summary.public_key);
+    if (rc == STEADKEY_OK && row->data.has_large_blob_key) {
+        rc = fido_large_blob_key(&row->data, result->blob_key);
+        result->include_key = rc == STEADKEY_OK;
+    }
+    return rc;
+}
+
+/* Called only after scanning, under the business lock. A failed optional
+ * rewrite must not turn an authenticated legacy read into a failed login. */
+static void upgrade_legacy(const passkey_record_context *storage, passkey_open_record *row,
+    const fido_cm_result *result, bool reload)
+{
+    if (steadkey_runtime_read_only() || pin_vault_migration_pending()) return;
+    const passkey_rp_query query = rp_query(&enumeration.rp);
+    if (reload && passkey_open_unique(storage, &result->summary.account.id, &query, row) != STEADKEY_OK) return;
+    if (!row->public_key.bytes[0])
+        (void)passkey_upgrade_public(storage, row, &result->summary.public_key);
+}
+
+static bool omit_projection(steadkey_result rc)
+{
+    return rc == STEADKEY_ERR_PASSKEY_SUMMARY_NOT_FOUND || record_is_damaged(rc) ||
+        rc == STEADKEY_ERR_PASSKEY_CURRENT_SUMMARY_UNAVAILABLE;
+}
+
+static steadkey_result scan_page(const passkey_record_context *storage, bool indexed, uint32_t resident,
+    fido_cm_result *result)
+{
+    vault_item_cursor cursor = {0};
+    const passkey_rp_query query = rp_query(&enumeration.rp);
+    const passkey_rp_query *filter = enumeration.list_rps ? NULL : &query;
+    passkey_rp_id_hash *hashes = enumeration.list_rps ? calloc(resident, sizeof(*hashes)) : NULL;
+    if (enumeration.list_rps && !hashes) return STEADKEY_ERR_NO_MEMORY;
+    passkey_open_record *row = enumeration.readonly_only ? NULL : calloc(1, sizeof(*row));
+    if (!enumeration.readonly_only && !row) { free(hashes); return STEADKEY_ERR_NO_MEMORY; }
+    passkey_readonly_summary scratch;
+    bool upgrade = false;
+    uint16_t at = 0;
+    steadkey_result rc;
+    for (;;) {
+        passkey_credential_id id;
+        if (indexed) {
+            if (at == directory.count) { rc = STEADKEY_CURSOR_END; break; }
+            id = directory.ids[at++];
+            rc = passkey_open_unique(storage, &id, filter, row);
+            if (rc == STEADKEY_ERR_RECORD_NOT_FOUND || record_is_damaged(rc)) continue;
+        } else if (row) rc = passkey_open_next(storage, filter, &cursor, &id, row);
+        else rc = passkey_find_many(storage, filter, &cursor, &id);
+        if (rc != STEADKEY_OK) break;
+        if (enumeration.list_rps && directory.ids) {
+            if (directory.count >= resident) { rc = STEADKEY_ERR_STALE_CURSOR; break; }
+            directory.ids[directory.count++] = id;
+        }
+        passkey_readonly_summary *summary = enumeration.count ? &scratch : &result->summary;
+        rc = row ? cm_project(storage, &id, row, summary) :
+            passkey_summary_find_unique(storage, &id, summary);
+        if (omit_projection(rc)) continue;
+        if (rc != STEADKEY_OK) break;
+        if (enumeration.list_rps) {
+            uint16_t i = 0;
+            while (i < enumeration.count && memcmp(&hashes[i], &summary->account.rp_hash, sizeof(*hashes))) ++i;
+            if (i < enumeration.count) continue;
+            if (i >= resident) { rc = STEADKEY_ERR_STALE_CURSOR; break; }
+            hashes[i] = summary->account.rp_hash;
+            if (i && row) remember_rp(&summary->account);
+        } else if (!enumeration.count && row) {
+            rc = cm_complete(row, result);
+            if (rc != STEADKEY_OK) break;
+            upgrade = !row->public_key.bytes[0];
+        }
+        rc = append_id(&id);
+        if (rc != STEADKEY_OK) break;
+    }
+    free(hashes);
+    if (rc == STEADKEY_CURSOR_END && upgrade) upgrade_legacy(storage, row, result, true);
+    if (row) { mbedtls_platform_zeroize(row, sizeof(*row)); free(row); }
+    enumeration.offset = 0;
+    return rc == STEADKEY_CURSOR_END && enumeration.count ? STEADKEY_OK : rc;
+}
+
+steadkey_result fido_begin_enumeration(bool list_rps, bool readonly_only, const passkey_rp_id_hash *rp,
+    uint32_t grant, uint32_t owner, uint16_t *total, fido_cm_result *result)
+{
+    if (!total || !result || (!list_rps && !rp)) return STEADKEY_ERR_INVALID_ARGUMENT;
+    close_page();
+    *total = 0;
+    *result = (fido_cm_result){.first = true};
+    fido_records access = {0};
+    steadkey_result rc = open_records(!readonly_only, &access);
+    if (rc == STEADKEY_ERR_RECORD_NOT_FOUND) rc = STEADKEY_CURSOR_END;
+    if (rc != STEADKEY_OK) goto done;
+    enumeration.revision = fido_catalog_revision();
+    enumeration.list_rps = list_rps;
+    enumeration.readonly_only = readonly_only;
+    if (rp) enumeration.rp = *rp;
+    if (list_rps || readonly_only || directory.revision != enumeration.revision ||
+        directory.grant != grant || directory.owner != owner || directory.area != access.storage.area)
+        close_directory();
+    const bool indexed = directory.ids != NULL;
+    uint32_t resident = 0;
+    if (list_rps) {
+        rc = record_banked_count(RECORD_BANK_PASSKEY, access.storage.area, &resident);
+        if (rc != STEADKEY_OK) goto done;
+        if (!resident) { rc = STEADKEY_CURSOR_END; goto done; }
+        if (resident > UINT16_MAX) { rc = STEADKEY_ERR_VAULT_NAMESPACE_COUNT_LIMIT_REACHED; goto done; }
+        if (!readonly_only) {
+            if (resident <= CM_INDEX_BUDGET / sizeof(*directory.ids)) {
+                directory.ids = calloc(resident, sizeof(*directory.ids));
+                directory.revision = enumeration.revision;
+                directory.area = access.storage.area;
+                directory.grant = grant;
+                directory.owner = owner;
+            }
+            if (resident > 1) {
+                const size_t bytes = (resident - 1) * 48u;
+                const size_t limit = bytes < CM_RP_BUDGET ? bytes : CM_RP_BUDGET;
+                enumeration.names = malloc(limit);
+                if (enumeration.names) enumeration.name_capacity = limit;
+            }
+        }
+    }
+    if (!readonly_only) {
+        uint32_t count = 0;
+        rc = record_banked_count(RECORD_BANK_PASSKEY_SUMMARY, access.storage.area, &count);
+        if (rc != STEADKEY_OK) goto done;
+        enumeration.no_projection = !count;
+    }
+    rc = scan_page(&access.storage, indexed, resident, result);
+    if (rc == STEADKEY_OK) {
+        *total = enumeration.count;
+        result->more = ++enumeration.next < enumeration.count;
+    }
+done:
+    mbedtls_platform_zeroize(&access, sizeof(access));
+    if (rc != STEADKEY_OK) fido_end_enumeration();
+    else if (!result->more) close_page();
+    return rc;
+}
+
+steadkey_result fido_next_summary(fido_cm_result *result)
+{
+    if (!result) return STEADKEY_ERR_INVALID_ARGUMENT;
+    *result = (fido_cm_result){0};
+    if (!enumeration.ids) return STEADKEY_CURSOR_END;
+    steadkey_result rc = STEADKEY_ERR_STALE_CURSOR;
+    if (enumeration.revision != fido_catalog_revision() || enumeration.next >= enumeration.count) goto done;
+    const passkey_credential_id *id = &enumeration.ids[enumeration.next];
+    if (enumeration.readonly_only) rc = fido_find_summary(id, true, &result->summary);
+    else if (!pin_vault_is_unlocked()) rc = STEADKEY_ERR_ACCESS_DENIED;
+    else if (enumeration.offset < enumeration.used) {
+        passkey_item_summary *account = &result->summary.account;
+        account->rp_length = enumeration.names[enumeration.offset++];
+        memcpy(account->rp, enumeration.names + enumeration.offset, account->rp_length);
+        enumeration.offset += account->rp_length;
+        rc = steadkey_crypto_result(steadkey_sha256((const uint8_t *)account->rp,
+            account->rp_length, account->rp_hash.bytes));
+    } else {
+        fido_records access = {0};
+        passkey_open_record row = {0};
+        const passkey_rp_query query = rp_query(&enumeration.rp);
+        rc = open_records(true, &access);
+        if (rc == STEADKEY_OK) rc = passkey_open_unique(&access.storage, id, enumeration.list_rps ? NULL : &query, &row);
+        if (rc == STEADKEY_OK) rc = cm_project(&access.storage, id, &row, &result->summary);
+        if (rc == STEADKEY_OK && !enumeration.list_rps) {
+            rc = cm_complete(&row, result);
+            if (rc == STEADKEY_OK && !row.public_key.bytes[0]) upgrade_legacy(&access.storage, &row, result, false);
+        }
+        mbedtls_platform_zeroize(&row, sizeof(row));
+        mbedtls_platform_zeroize(&access, sizeof(access));
+    }
+    if (rc == STEADKEY_OK) result->more = ++enumeration.next < enumeration.count;
+done:
+    if (rc != STEADKEY_OK || !result->more) close_page();
+    return rc;
 }
 
 static steadkey_result publish_readonly_summaries(void)
@@ -950,7 +1243,16 @@ static steadkey_result publish_readonly_summaries(void)
         .proof_key = access.storage.proof_key};
     while ((rc = passkey_find_many(&listing, NULL, &cursor, &id)) == STEADKEY_OK) {
         passkey_readonly_summary summary;
-        rc = fido_find_summary(&id, false, &summary);
+        rc = passkey_summary_find_unique(&access.storage, &id, &summary);
+        if (rc == STEADKEY_ERR_PASSKEY_SUMMARY_NOT_FOUND) {
+            passkey_open_record row = {0};
+            rc = passkey_open_unique(&access.storage, &id, NULL, &row);
+            if (rc == STEADKEY_OK) {
+                summary.public_key = row.public_key;
+                if (!row.public_key.bytes[0]) rc = passkey_public_from_row(&row.data, &summary.public_key);
+            }
+            mbedtls_platform_zeroize(&row, sizeof(row));
+        }
         if (rc == STEADKEY_OK)
             rc = passkey_refresh_readonly_summary(&access.storage, &id, &summary.public_key);
         if (rc != STEADKEY_OK) break;
