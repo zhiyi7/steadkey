@@ -22,6 +22,7 @@ steadkey_result totp_find_unique(const vault_record_context *storage, const vaul
     const uint8_t *canonical_name_utf8, size_t name_length, vault_entry_id *found_id, totp_item_data *out);
 steadkey_result totp_find_many(const vault_record_context *storage, vault_item_cursor *cursor,
     vault_entry_id *out);
+steadkey_result totp_validate_import_id(const vault_entry_id *id, const uint8_t *name, size_t length);
 /* NULL id generates a key. An explicit key must match the name prefix and be unused. */
 steadkey_result totp_create(const vault_record_context *storage, const vault_entry_id *id,
     const totp_item_data *data,

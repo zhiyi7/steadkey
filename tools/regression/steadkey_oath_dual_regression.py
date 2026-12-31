@@ -6,8 +6,8 @@
 """Cross-check the real Web management protocol and Yubikit/PCSC on one paired S3.
 
 Requires an existing OATH access password. The normal run changes only a
-randomly named test account. The explicit damaged fixture case attempts
-password removal on a disposable device and expects it to be rejected.
+randomly named test account. The explicit damaged fixture case removes and reinstates
+the test password on a disposable device.
 """
 
 import argparse
@@ -95,14 +95,18 @@ async def check_damaged_fixture(board, usb, password):
     check(len(healthy) == 1 and healthy[0].get(2) == CODE and sum(90 in row for row in page[1]) == 1,
           "Expected the migration fixture and one unreadable record")
     original = board.oath_id
-    await ble.expect(ble.STATUS_CODE["corrupt"], board.set_totp_access(None))
+    await board.set_totp_access(None)
+    await board.close_totp_view()
+    await board.open_totp_view()
+    await board.set_totp_access(password)
     await board.close_totp_view()
     await web_unlock(board, password)
     shown = await board.management_call(4, {2: healthy[0][7], 3: TIME})
     check(board.oath_id == original and shown[2] == CODE, "Old OATH ID, password and healthy account survive")
+    usb_unlock(usb, password)
     usb_find(usb, "Migration")
     await board.close_totp_view()
-    print("PASS damaged source rejects OATH migration before changing the password or moving accounts")
+    print("PASS OATH rewrap preserves the healthy account despite a damaged sibling")
 
 
 async def run(args, pin, password):
@@ -186,7 +190,7 @@ def main():
     parser.add_argument("--fixture-id", help="Eight-character registered fixture ID")
     parser.add_argument("--quiet", action="store_true", help="Do not rely on diagnostic logs")
     parser.add_argument("--damaged-fixture", action="store_true",
-                        help="Disposable board only: attempt password removal with one damaged OATH record")
+                        help="Disposable board only: remove and reinstate the test password with one damaged OATH record")
     args = parser.parse_args()
     if bool(args.fixture_port) != bool(args.fixture_id):
         parser.error("--fixture-port and --fixture-id must be specified together")

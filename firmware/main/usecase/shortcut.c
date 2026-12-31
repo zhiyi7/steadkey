@@ -25,7 +25,7 @@ uint32_t steadkey_shortcut_grant(void)
 
 bool steadkey_shortcut_valid(uint32_t grant) { return grant && grant == steadkey_shortcut_grant(); }
 
-static bool text_valid(const uint8_t *text, size_t length)
+bool steadkey_shortcut_text_valid(const uint8_t *text, size_t length)
 {
     if (length > STEADKEY_MACRO_MAX || (length && !text)) return false;
     for (size_t i = 0; i < length; ++i) if (text[i] < 32 || text[i] > 126) return false;
@@ -42,7 +42,7 @@ steadkey_result steadkey_shortcut_read(uint16_t binding, steadkey_macro *out)
     shortcut_item_data data = {0};
     if (!rc) rc = shortcut_find_unique_by_binding(&access.records, binding, &id);
     if (!rc) rc = shortcut_find_unique(&access.records, &id, &data);
-    if (!rc && !text_valid(data.text, data.length)) rc = STEADKEY_ERR_INVALID_ARGUMENT;
+    if (!rc && !steadkey_shortcut_text_valid(data.text, data.length)) rc = STEADKEY_ERR_INVALID_ARGUMENT;
     if (!rc) {
         out->length = data.length;
         memcpy(out->text, data.text, data.length);
@@ -64,7 +64,7 @@ bool steadkey_shortcut_output(uint16_t binding, uint32_t grant, steadkey_macro *
 
 steadkey_result steadkey_shortcut_save(uint16_t binding, const uint8_t *text, size_t length)
 {
-    if (!steadkey_shortcut_binding_supported(binding) || !text_valid(text, length)) return STEADKEY_ERR_INVALID_ARGUMENT;
+    if (!steadkey_shortcut_binding_supported(binding) || !steadkey_shortcut_text_valid(text, length)) return STEADKEY_ERR_INVALID_ARGUMENT;
     record_banked_access access = {0};
     steadkey_result rc = steadkey_item_access_open(RECORD_BANK_SHORTCUT, &access);
     vault_entry_id id, saved;
@@ -119,7 +119,7 @@ steadkey_result steadkey_shortcut_export(vault_item_cursor *cursor, vault_entry_
 
 steadkey_result steadkey_shortcut_import(const vault_entry_id *id, const shortcut_item_data *data)
 {
-    if (!id || !data || data->binding > STEADKEY_SHORTCUT_LONG || !text_valid(data->text, data->length))
+    if (!id || !data || data->binding > STEADKEY_SHORTCUT_LONG || !steadkey_shortcut_text_valid(data->text, data->length))
         return STEADKEY_ERR_INVALID_ARGUMENT;
     record_banked_access access = {0};
     steadkey_result rc = steadkey_item_access_open(RECORD_BANK_SHORTCUT, &access);

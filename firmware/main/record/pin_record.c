@@ -1,3 +1,4 @@
+#include "key_state.h"
 #include "hal/crypto.h"
 #include "steadkey_record_namespace.h"
 #include "pin_record.h"
@@ -58,7 +59,7 @@ bool pin_check_record_valid(const pin_check_record *check)
     return check && (!check->code_points || (check->code_points >= 4 && check->code_points <= 63)) && valid_area(check->area) && check->envelope_length == CHECK_SIZE;
 }
 
-static void encode_check(const pin_check_record *check, uint8_t wire[CHECK_WIRE_SIZE])
+void pin_encode_check(const pin_check_record *check, uint8_t wire[CHECK_WIRE_SIZE])
 {
     /* Version 2 stores the code point count in place of the constant size. */
     wire[0] = check->code_points ? 2 : PIN_FORMAT;
@@ -82,8 +83,12 @@ steadkey_result pin_check_find_unique(pin_check_record *out)
 {
     if (!out) return STEADKEY_ERR_INVALID_ARGUMENT;
     uint8_t wire[CHECK_WIRE_SIZE];
-    const steadkey_result rc = read_state(check_path, wire, sizeof(wire));
-    if (rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) return STEADKEY_ERR_PIN_CHECK_RECORD_NOT_FOUND;
+    const steadkey_result rc = key_state_read(KEY_PIN, wire, NULL);
+    if (rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) {
+        const steadkey_result retry = vault_item_exists(retry_path);
+        if (!retry) return STEADKEY_ERR_PIN_CHECK_RECORD_INVALID;
+        return retry == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND ? STEADKEY_ERR_PIN_CHECK_RECORD_NOT_FOUND : retry;
+    }
     if (rc == STEADKEY_ERR_RECORD_FORMAT_INVALID) return STEADKEY_ERR_PIN_CHECK_RECORD_INVALID;
     return rc == STEADKEY_OK ? decode_check(wire, out) : rc;
 }
@@ -92,7 +97,7 @@ steadkey_result pin_check_record_binding(const pin_check_record *check, uint8_t 
 {
     if (!pin_check_record_valid(check) || !digest) return STEADKEY_ERR_INVALID_ARGUMENT;
     uint8_t wire[CHECK_WIRE_SIZE];
-    encode_check(check, wire);
+    pin_encode_check(check, wire);
     return steadkey_crypto_result(steadkey_sha256(wire, sizeof(wire), digest));
 }
 
@@ -100,7 +105,7 @@ static steadkey_result write_check(const pin_check_record *prepared_check)
 {
     if (!pin_check_record_valid(prepared_check)) return STEADKEY_ERR_INVALID_ARGUMENT;
     uint8_t wire[CHECK_WIRE_SIZE];
-    encode_check(prepared_check, wire);
+    pin_encode_check(prepared_check, wire);
     return write_state(check_path, wire, sizeof(wire));
 }
 
@@ -261,7 +266,7 @@ steadkey_result pin_change_record_create(pin_change_record_role role, const pin_
     uint8_t wire[NEW_WIRE_SIZE];
     encode_change(wire, (uint8_t)role, data->source_area, &data->change_id,
         data->check_binding, &data->data_key);
-    if (is_new) encode_check(&data->prepared_check, wire + OLD_WIRE_SIZE);
+    if (is_new) pin_encode_check(&data->prepared_check, wire + OLD_WIRE_SIZE);
     const steadkey_result stored = write_state(change_path(role), wire, is_new ? NEW_WIRE_SIZE : OLD_WIRE_SIZE);
     mbedtls_platform_zeroize(wire, sizeof(wire));
     return stored;
@@ -306,7 +311,7 @@ steadkey_result pin_change_record_delete(pin_change_record_role role)
 
 steadkey_result pin_check_delete(void)
 {
-    const steadkey_result rc = vault_delete_item(check_path);
+    const steadkey_result rc = key_state_clear(KEY_PIN);
     return rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND ? STEADKEY_ERR_PIN_CHECK_RECORD_NOT_FOUND : rc;
 }
 

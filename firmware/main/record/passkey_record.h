@@ -80,6 +80,7 @@ steadkey_result passkey_find_unique(const passkey_record_context *storage,
     const passkey_credential_id *id, const passkey_rp_query *expected_rp, passkey_item_data *out);
 /* For a generated ID, registration_rp_hash may supply the digest already
  * computed over data->rp_id by CTAP. Explicit IDs always rehash the stored RP. */
+steadkey_result passkey_validate_import_id(const passkey_credential_id *id, const passkey_item_data *data);
 steadkey_result passkey_create(const passkey_record_context *storage, const passkey_credential_id *id,
     const passkey_item_data *data, const uint8_t registration_rp_hash[32],
     const passkey_public_key *summary_public_key, passkey_credential_id *saved_id);

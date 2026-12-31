@@ -34,8 +34,7 @@ steadkey_result steadkey_card_count(uint32_t *out)
     return rc;
 }
 
-steadkey_result steadkey_card_save(const vault_entry_id *id, uint32_t revision, const card_item_data *data,
-    vault_item_write_result *out)
+steadkey_result steadkey_card_validate(const card_item_data *data)
 {
     if (!data || !data->number.bytes || !data->number.length || data->number.length > 24 ||
         (data->has_expiry && (data->expiry_year < 1000 || data->expiry_year > 9999 ||
@@ -46,6 +45,14 @@ steadkey_result steadkey_card_save(const vault_entry_id *id, uint32_t revision, 
         if (data->number.bytes[i] < '0' || data->number.bytes[i] > '9') return STEADKEY_ERR_INVALID_ARGUMENT;
     for (size_t i = 0; i < data->cvv.length; ++i)
         if (!data->cvv.bytes || data->cvv.bytes[i] < '0' || data->cvv.bytes[i] > '9') return STEADKEY_ERR_INVALID_ARGUMENT;
+    return STEADKEY_OK;
+}
+
+steadkey_result steadkey_card_save(const vault_entry_id *id, uint32_t revision, const card_item_data *data,
+    vault_item_write_result *out)
+{
+    const steadkey_result valid = steadkey_card_validate(data);
+    if (valid) return valid;
     const vault_item_write_request request = {.expected_revision = revision};
     record_banked_access access = {0};
     steadkey_result rc = steadkey_item_access_open(RECORD_BANK_CARD, &access);

@@ -8,7 +8,7 @@ SteadKey is built around transparency and defense in depth, combining modern aut
 
 Both ESP32-S3 and RP2350 store the vault on LittleFS and encrypt **each record individually**:
 
-- **Scope of the main PIN**: For records protected by the main PIN, SteadKey derives the encryption key from the PIN and the device root key using PBKDF2-HMAC-SHA-256. OATH, smart cards and other applications use their own access controls and key protection mechanisms.
+- **Scope of the main PIN**: For records protected by the main PIN, SteadKey derives a wrapping key from the PIN and device root using PBKDF2-HMAC-SHA-256 and HKDF. OATH, smart cards and other applications use their own access controls and key protection mechanisms.
 - **One file per record — one bad record won't break the whole vault**: Each record is stored in its own encrypted file with built-in integrity checks (**AES-256-GCM**, fresh 12-byte random nonce and 16-byte authentication tag on every write). If a single file is ever damaged or tampered with, only that entry is rejected — **it will not corrupt the rest of your records or wipe your vault**.
 - **Brute-force cooldown**: Repeated incorrect PIN attempts lead to **longer and longer wait times** that stay in effect even after unplugging or rebooting, preventing fast guessing.
 - **Application isolation**: OATH time-based codes support their own independent password and use a device-root-derived key even when no password is set. Touch confirmation for code generation is optional per account.
@@ -41,7 +41,9 @@ Neither ESP32-S3 nor RP2350 is a dedicated Secure Element (SE), and SteadKey fir
    - The chip's unique factory identifier (ESP32-S3 factory MAC; low 6 bytes of RP2350 Chip ID)
    - The device root key
 
-   These inputs are first passed through an HMAC keyed by the device root key, then through 1,000 iterations of PBKDF2-HMAC-SHA-256 to derive separate data and PIN-verification keys. As long as the device root key cannot be extracted, dumping the encrypted files from external Flash yields no usable plaintext. With hardware protections enabled, the only direct weakness in this path is a **weak PIN**.
+   The device applies root-key HMAC, 1,000 rounds of PBKDF2-HMAC-SHA-256 and separate HKDF labels for PIN verification and wrapping. PIN and OATH have independent AES-256-GCM envelopes. New domains use random data keys. Upgrading wraps the existing key without rewriting records, preserving its original derivation. Restoring an encrypted backup generates fresh keys for imported domains. The first PIN-protected entry requires the destination's current PIN again.
+
+   A password change rewraps the same key. It cannot revoke a leaked data key. Restoring a complete historical key state can restore access with old credentials, including to later records. Two authenticated copies protect against single-file damage, with no rollback protection or guarantee of physical separation. Keep an external encrypted backup and avoid downgrading after conversion.
 
 2. **Physical confirmation cannot be bypassed over the network**
    Physical presence in SteadKey is not a flag reported by the host client. In the authorization layer, sensitive operations (signing, unlocking management, resets, backup export, etc.) pause until the onboard physical button or capacitive touch peripheral generates a real hardware event matching the operation type, transport source, and timeout window. Only then does the firmware proceed to decryption or signing. Production builds remove any client-side simulation hooks. Consequently, even a compromised host or phishing site cannot bypass confirmation over USB or BLE.

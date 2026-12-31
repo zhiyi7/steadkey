@@ -22,6 +22,8 @@ void platform_private_link_unlock(void) {}
 #include "usecase/pin_vault.h"
 #include "record/steadkey_record_namespace.h"
 #include "record/pin_record.h"
+#include "record/key_state.h"
+#include "root_key/root_key_service.h"
 #include "bootstrap.h"
 #include "hal/ble_platform.h"
 
@@ -825,7 +827,77 @@ static void test_fido_reset_guards(const ctap_ui *usb)
     puts("PASS USB CTAP FIDO Reset guarded by real Login, Card, Note and Shortcut records");
 }
 
-static void test_pin_move_preflight(const ctap_ui *ui)
+static steadkey_result test_pin_mac(const void *data, size_t n, uint8_t out[32])
+{
+    return root_service_mac(STEADKEY_MAC_PIN_PREKEY, data, n, out);
+}
+
+static void test_pin_states(void)
+{
+    uint8_t hash[32];
+    assert(!steadkey_sha256((const uint8_t *)"1111", 4, hash));
+    pin_input_material pin;
+    memcpy(pin.bytes, hash, sizeof(pin.bytes));
+    pin_verify_result result;
+    vault_keys derived;
+    assert(!vault_derive(test_pin_mac, pin.bytes, &derived));
+    vault_item_key first, second;
+    assert(!pin_vault_unlock(&pin, &result) && result.state == PIN_VERIFY_MATCH);
+    assert(!pin_vault_copy_key(&first, NULL) && memcmp(first.bytes, derived.data, 32));
+    pin_input_material wrong_restore = {0};
+    assert(pin_vault_restore(&wrong_restore) == STEADKEY_ERR_PIN_VERIFICATION_MISMATCH);
+    assert(!pin_vault_is_unlocked() && !pin_vault_unlock(&pin, &result));
+    assert(!pin_vault_copy_key(&second, NULL) && !memcmp(&first, &second, sizeof(first)));
+    pin_input_material again = pin;
+    assert(!pin_vault_restore(&again) && !memcmp(again.bytes, (uint8_t[16]){0}, 16));
+    assert(!pin_vault_copy_key(&second, NULL) && memcmp(first.bytes, second.bytes, 32));
+    for (unsigned i = 0; i < 2; ++i) {
+        const char *path = i ? "state/pin_key_b" : "state/pin_check";
+        pin_vault_lock();
+        assert(!vault_delete_item(path));
+        assert(!pin_vault_unlock(&pin, &result) && result.state == PIN_VERIFY_MATCH);
+        assert(!vault_item_exists(path) && !pin_vault_copy_key(&first, NULL));
+        assert(!memcmp(first.bytes, second.bytes, 32));
+    }
+    vault_item_key outer;
+    assert(!root_service_named_record_key(STEADKEY_SCOPE_VAULT, "pin_check", outer.bytes));
+    uint8_t state[1024];
+    size_t n;
+    assert(!vault_read_item("state/pin_check", &outer, state, sizeof(state), &n));
+    assert(n == 207 && !memcmp(state, "SKKS", 4) && state[13] == 'a');
+    state[n - 1] ^= 1;
+    assert(!vault_write_item("state/pin_check", &outer, state, n));
+    assert(!vault_delete_item("state/pin_key_b"));
+    assert(pin_vault_unlock(&pin, &result) == STEADKEY_ERR_DATA_CORRUPT);
+    assert(!pin_vault_is_unlocked() && vault_item_exists("state/pin_key_b") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
+    for (unsigned version = 1; version <= 2; ++version) {
+        pin_vault_lock();
+        assert(!pin_vault_clear());
+        uint8_t wire[79] = {version, version - 1, version == 1 ? CHECK_SIZE : 4};
+        assert(!vault_pin_check(true, derived.check, wire + 3));
+        assert(!vault_write_item("state/pin_check", &outer, wire, sizeof(wire)));
+        pin_input_material wrong = {0};
+        assert(!pin_vault_unlock(&wrong, &result) && result.state == PIN_VERIFY_WRONG);
+        assert(vault_item_exists("state/pin_key_b") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
+        pin_check_record check;
+        assert(!pin_check_find_unique(&check) && check.code_points == (version == 1 ? 0 : 4));
+        if (version == 2) {
+            pin_change_record change = {.source_area = VAULT_AREA_SECONDARY, .prepared_check = check};
+            change.prepared_check.area = VAULT_AREA_PRIMARY;
+            memcpy(change.data_key.bytes, derived.data, 32);
+            assert(!pin_check_record_binding(&check, change.check_binding));
+            assert(!pin_change_record_create(PIN_CHANGE_RECORD_OLD, &change));
+            assert(!pin_change_record_create(PIN_CHANGE_RECORD_NEW, &change));
+            assert(!pin_vault_resume_change());
+        }
+        assert(!pin_vault_unlock(&pin, &result) && result.state == PIN_VERIFY_MATCH);
+        assert(!pin_vault_copy_key(&first, NULL) && !memcmp(first.bytes, derived.data, 32));
+        assert(!vault_item_exists("state/pin_key_b"));
+    }
+    pin_vault_lock();
+}
+
+static void test_pin_rewrap(const ctap_ui *ui)
 {
     static const char *const paths[] = {
         "a/" STEADKEY_RECORD_NS_PASSKEY "/preflight000001",
@@ -861,7 +933,13 @@ static void test_pin_move_preflight(const ctap_ui *ui)
         } else {
             assert(vault_write_item(path, &wrong, body, sizeof(body)) == STEADKEY_OK);
         }
-        assert(pin_v2_set_or_change(ui, "1111", "2222") == 0x7f);
+        vault_item_key original, reopened;
+        uint8_t token[32];
+        assert(!pin_vault_copy_key(&original, NULL));
+        assert(!pin_v2_set_or_change(ui, "1111", "2222"));
+        assert(!pin_v2_set_or_change(ui, "2222", "1111"));
+        assert(!pin_v2_get_token(ui, "1111", 2, "github.com", token));
+        assert(!pin_vault_copy_key(&reopened, NULL) && !memcmp(&original, &reopened, sizeof(original)));
         assert(pin_change_record_exists(PIN_CHANGE_RECORD_OLD) == STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND);
         assert(pin_change_record_exists(PIN_CHANGE_RECORD_NEW) == STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND);
         assert(pin_check_find_unique(&after) == STEADKEY_OK && after.area == before.area);
@@ -872,7 +950,7 @@ static void test_pin_move_preflight(const ctap_ui *ui)
         }
         assert(vault_delete_item(path) == STEADKEY_OK);
     }
-    puts("PASS PIN preflight rejects damage in every banked group before publishing or moving records");
+    puts("PASS PIN rewrap keeps the DEK and ignores damage in every banked group");
 }
 
 static void test_resident_rp_prefix(void)
@@ -1477,7 +1555,6 @@ static void run_ctap_ppuat_test(void)
     assert(assert_with_id(&usb, "1111", "nr.example", NULL, 0, false, false, NULL, NULL) == 0x2e);
 
     /* 7. PIN change invalidates old PPUAT immediately and fails closed until RO metadata is re-synced on new bank. */
-    test_pin_move_preflight(&usb);
     {
         const char *path = STEADKEY_RECORD_AREA_A_PREFIX STEADKEY_RECORD_NS_LOGIN_INDEX_WEB "/example.com";
         const vault_item_key key = {.bytes = {1}};
@@ -1486,19 +1563,21 @@ static void run_ctap_ppuat_test(void)
         assert(login_check_index_sizes('a') == STEADKEY_OK);
         assert(vault_write_item(path, &key, oversized, sizeof(oversized)) == STEADKEY_OK);
         assert(login_check_index_sizes('a') == STEADKEY_ERR_RECORD_FORMAT_INVALID);
-        assert(pin_v2_set_or_change(&usb, "1111", "2222") != 0x00);
+        assert(!pin_v2_set_or_change(&usb, "1111", "2222"));
+        assert(!pin_v2_set_or_change(&usb, "2222", "1111"));
         assert(pin_vault_resume_change() == STEADKEY_OK);
         assert(vault_delete_item(path) == STEADKEY_OK);
     }
     const pin_retry_state old_retry = {.failure_count = 1};
     assert(pin_retry_upsert(&old_retry) == STEADKEY_OK);
     assert(setenv("STEADKEY_TEST_FAIL_ERASE", "pin_retry", 1) == 0);
-    assert(pin_v2_set_or_change(&usb, "1111", "2222") == 0x00);
-    pin_retry_state stale_retry;
-    assert(pin_retry_find_unique(&stale_retry) == STEADKEY_ERR_PIN_RETRY_CHECK_BINDING_MISMATCH);
-    assert(pin_vault_resume_change() == STEADKEY_OK);
+    assert(pin_v2_set_or_change(&usb, "1111", "2222") != 0);
+    assert(!vault_item_exists("state/pin_key_tx"));
+    assert(pin_vault_resume_change() != STEADKEY_OK);
     assert(unsetenv("STEADKEY_TEST_FAIL_ERASE") == 0);
-    assert(pin_retry_delete() == STEADKEY_OK);
+    assert(!pin_vault_resume_change() && !pin_vault_resume_change());
+    pin_retry_state stale_retry;
+    assert(pin_retry_find_unique(&stale_retry) == STEADKEY_ERR_PIN_RETRY_RECORD_NOT_FOUND);
     ctap_new_session();
     cache.generation++;
     fido_ppuat_data read_only_token = {0};
@@ -1846,6 +1925,7 @@ static void run_ctap_ppuat_post_reset_test(void)
 
     pin_check_record legacy_check;
     assert(pin_check_find_unique(&legacy_check) == STEADKEY_OK && legacy_check.code_points == 4);
+    assert(!vault_delete_item("state/pin_key_b"));
     legacy_check.code_points = 0;
     assert(pin_check_update(&legacy_check) == STEADKEY_OK);
     assert(fido_update_pin_policy(5, false) == STEADKEY_OK);
@@ -1907,8 +1987,8 @@ static void wire_fixture(void)
 int main(int argc, char **argv)
 {
     if (argc != 2 || (strcmp(argv[1], "ctap-ppuat") && strcmp(argv[1], "ctap-ppuat-post-reset") &&
-                      strcmp(argv[1], "ctap-wire"))) {
-        fprintf(stderr, "usage: %s ctap-ppuat|ctap-ppuat-post-reset|ctap-wire\n", argv[0]);
+                      strcmp(argv[1], "key-states") && strcmp(argv[1], "ctap-wire"))) {
+        fprintf(stderr, "usage: %s ctap-ppuat|ctap-ppuat-post-reset|key-states|ctap-wire\n", argv[0]);
         return 2;
     }
     assert(steadkey_crypto_init() == STEADKEY_OK);
@@ -1916,6 +1996,15 @@ int main(int argc, char **argv)
     steadkey_load_settings();
     if (!strcmp(argv[1], "ctap-wire")) {
         wire_fixture();
+    } else if (!strcmp(argv[1], "key-states")) {
+        ctap_new_session();
+        ctap_pin_cache cache = {.generation = 1};
+        ctap_ui usb = usb_ui(&cache);
+        assert(!pin_v2_set_or_change(&usb, NULL, "1111"));
+        test_pin_states();
+        uint8_t token[32];
+        assert(!pin_v2_get_token(&usb, "1111", 2, "github.com", token));
+        test_pin_rewrap(&usb);
     } else if (!strcmp(argv[1], "ctap-ppuat")) {
         test_curve25519_vectors();
         test_curve25519_adapter();

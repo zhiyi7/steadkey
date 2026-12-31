@@ -224,6 +224,15 @@ steadkey_result totp_find_unique(const vault_record_context *storage, const vaul
     return rc;
 }
 
+steadkey_result totp_validate_import_id(const vault_entry_id *id, const uint8_t *name, size_t length)
+{
+    if (!valid_id(id) || !valid_name(name, length)) return STEADKEY_ERR_RECORD_FORMAT_INVALID;
+    char prefix[PREFIX_LEN + 1];
+    steadkey_result rc = name_prefix(name, length, prefix);
+    if (!rc && memcmp(id->bytes, prefix, PREFIX_LEN)) return STEADKEY_ERR_RECORD_FORMAT_INVALID;
+    return rc;
+}
+
 static steadkey_result write_item(const vault_record_context *storage,
     const vault_entry_id *id, const vault_entry_id *new_id,
     const totp_item_data *data, vault_entry_id *saved_id)

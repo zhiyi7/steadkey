@@ -22,7 +22,7 @@ PERSISTENT_LABEL = re.compile(
     r'^SteadKey (?:vault (?!RAM (?:data|old) v1$|old key v1$)|index |root binding |scope key |'
     r'FIDO PIN data |record v|named record |OATH store |bond (?:encryption|tweak) |(?:enc|auth) v)'
 )
-KEY_OWNERS = {"root_service.c", "vault_record.c", "record_crypto.c", "record_crypto.h"}
+KEY_OWNERS = {"root_service.c", "vault_record.c", "record_crypto.c", "record_crypto.h", "key_state.c"}
 NS_NAMES = {"credentials", "vault_state", "usb_cards", "s3_radio", "meta_a", "rootbind"}
 NS_OWNERS = {"boot_record.c", "vault_record.c", "root_service.c", "root_service.h"}
 

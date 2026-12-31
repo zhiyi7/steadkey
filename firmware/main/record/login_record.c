@@ -158,15 +158,22 @@ static void put_revision(uint8_t *p, uint32_t n)
     for (size_t i = 0; i < 4; ++i) p[i] = (uint8_t)(n >> (24 - i * 8));
 }
 
+steadkey_result login_measure_body(login_item_data *fields, size_t *size)
+{
+    wire measure = {NULL, SIZE_MAX, BODY_HEADER, false};
+    if (!visit_body(&measure, fields, false)) return STEADKEY_ERR_INVALID_ARGUMENT;
+    if (measure.at > LOGIN_WIRE_LIMIT) return STEADKEY_ERR_LOGIN_RECORD_ENCODED_SIZE_LIMIT_EXCEEDED;
+    *size = measure.at;
+    return STEADKEY_OK;
+}
+
 static steadkey_result encode_body(const login_item_data *data, blob *out)
 {
     login_item_data fields = *data;
-    wire measure = {NULL, SIZE_MAX, BODY_HEADER, false};
-    if (!visit_body(&measure, &fields, false)) return STEADKEY_ERR_INVALID_ARGUMENT;
-    if (measure.at > LOGIN_WIRE_LIMIT) return STEADKEY_ERR_LOGIN_RECORD_ENCODED_SIZE_LIMIT_EXCEEDED;
-    out->bytes = malloc(measure.at);
+    steadkey_result rc = login_measure_body(&fields, &out->capacity);
+    if (rc) return rc;
+    out->bytes = malloc(out->capacity);
     if (!out->bytes) return STEADKEY_ERR_NO_MEMORY;
-    out->capacity = measure.at;
     memcpy(out->bytes, body_magic, sizeof(body_magic));
     wire w = {out->bytes, out->capacity, BODY_HEADER, false};
     if (!visit_body(&w, &fields, false)) {

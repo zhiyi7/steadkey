@@ -15,6 +15,7 @@ steadkey_result oath_access(bool *protected, oath_application_id *id, uint8_t ac
 steadkey_result oath_prepare_session(void);
 steadkey_result oath_set_access(bool authorized, const uint8_t *key);
 steadkey_result oath_reset(void);
+steadkey_result oath_restore_key(bool authorized);
 steadkey_result oath_count(uint32_t *out);
 steadkey_result oath_next(bool authorized, vault_item_cursor *cursor, vault_entry_id *id, totp_item_data *out);
 steadkey_result oath_find(bool authorized, const vault_entry_id *id, const uint8_t *name, size_t length,

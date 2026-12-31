@@ -18,7 +18,7 @@ set(ppuat_sources
     record/banked_record.c record/boot_record.c record/device_reset_record.c
     record/fido_record.c record/autofill_client_record.c record/login_record.c record/card_record.c record/note_record.c
     record/oath_id_record.c record/passkey_record.c record/pgp_record.c
-    record/pin_record.c record/piv_record.c record/record_crypto.c
+    record/pin_record.c record/piv_record.c record/record_crypto.c record/key_state.c
     record/record_utils.c record/settings_record.c record/shortcut_record.c
     record/totp_record.c record/u2f_record.c record/usb_otp_record.c)
 list(TRANSFORM ppuat_sources PREPEND "${ppuat_main}/")

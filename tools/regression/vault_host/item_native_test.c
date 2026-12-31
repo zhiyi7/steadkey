@@ -855,6 +855,11 @@ steadkey_result fido_find(const uint8_t *id, size_t n, const passkey_rp_id_hash 
     *out = fixture_passkey;
     return STEADKEY_OK;
 }
+steadkey_result fido_validate_import(const passkey_credential_id *id, const passkey_item_data *item)
+{
+    return !memcmp(id, &fixture_credential, sizeof(*id)) && item->rp_id_length ?
+        STEADKEY_OK : STEADKEY_ERR_RECORD_FORMAT_INVALID;
+}
 steadkey_result fido_create_resident(const passkey_credential_id *id, const passkey_item_data *item)
 {
     assert(!memcmp(id, &fixture_credential, sizeof(*id)) &&
@@ -864,6 +869,35 @@ steadkey_result fido_create_resident(const passkey_credential_id *id, const pass
     passkey_recreated = true;
     return STEADKEY_OK;
 }
+static unsigned pin_restores, oath_restores;
+steadkey_result pin_vault_restore(pin_input_material *pin)
+{
+    if (pin->bytes[0] != 42) return STEADKEY_ERR_PIN_VERIFICATION_MISMATCH;
+    memset(pin, 0, sizeof(*pin));
+    ++pin_restores;
+    return STEADKEY_OK;
+}
+
+steadkey_result oath_restore_key(bool granted)
+{
+    (void)granted;
+    ++oath_restores;
+    return STEADKEY_OK;
+}
+
+static steadkey_result restore_frame(uint32_t seq, const uint8_t *frame, size_t size,
+    bool finish, bool granted, int64_t now)
+{
+    steadkey_result rc = steadkey_device_backup_restore_next(seq, frame, size, finish, granted, now);
+    if (rc != STEADKEY_ERR_CONFIRMATION_PIN_REQUIRED) return rc;
+    assert(steadkey_device_backup_challenge(seq, now));
+    assert(!steadkey_device_backup_challenge(seq + 1, now));
+    pin_input_material pin = {.bytes = {42}};
+    rc = steadkey_device_backup_confirm(seq, &pin, now);
+    assert(!pin.bytes[0] && !steadkey_device_backup_challenge(seq, now));
+    return rc;
+}
+
 steadkey_result pin_vault_get_status(pin_vault_status *out)
 { *out = (pin_vault_status){.configured = true}; return STEADKEY_OK; }
 steadkey_result oath_count(uint32_t *out)
@@ -958,6 +992,38 @@ static void check_full_login(const vault_entry_id *id, const login_item_data *lo
     assert(length > 8256 && length + 10 == maximum.length);
 }
 
+static void restore_authorization(void)
+{
+    memset(rows, 0, sizeof(rows));
+    test_passkey_present = true;
+    uint8_t key[32] = {1}, salt[16] = {2}, header[DEVICE_BACKUP_HEADER], tag[16];
+    device_backup_export_frame frame;
+    assert(!steadkey_device_backup_begin_export(key, salt, false, false, 1, header, tag));
+    assert(!steadkey_device_backup_export_next(1, false, 1, &frame));
+    steadkey_device_backup_abort();
+    test_passkey_present = passkey_recreated = false;
+    for (unsigned trial = 0; trial < 4; ++trial) {
+        assert(!steadkey_device_backup_begin_restore(key, header, tag, 2));
+        assert(steadkey_device_backup_restore_next(1, frame.bytes, frame.length, false, false, 2) ==
+            STEADKEY_ERR_CONFIRMATION_PIN_REQUIRED);
+        assert(steadkey_device_backup_challenge(1, 2) && !passkey_recreated);
+        if (!trial) steadkey_device_backup_abort();
+        if (trial == 1) assert(!steadkey_device_backup_active(90000003));
+        if (trial == 2) {
+            pin_input_material wrong = {0};
+            assert(steadkey_device_backup_confirm(1, &wrong, 2) == STEADKEY_ERR_PIN_VERIFICATION_MISMATCH);
+        }
+        if (trial == 3) {
+            pin_open = false;
+            pin_input_material stale = {.bytes = {42}};
+            assert(steadkey_device_backup_confirm(1, &stale, 2) == STEADKEY_ERR_BACKUP_SEQUENCE_INVALID);
+            assert(!stale.bytes[0]);
+            pin_open = true;
+        }
+        assert(!steadkey_device_backup_active(2) && !pin_restores && !oath_restores && !passkey_recreated);
+    }
+}
+
 static void backup_between_devices(void)
 {
     memset(rows, 0, sizeof(rows));
@@ -1044,11 +1110,12 @@ static void backup_between_devices(void)
     assert(!passkey_recreated && steadkey_device_backup_check_empty(2) == STEADKEY_OK);
 
     assert(steadkey_device_backup_begin_restore(key, header, tag, 2) == STEADKEY_OK);
+    assert(!pin_restores && !oath_restores);
     vault_item_cursor after_abort = {0};
     totp_item_data partial = {0};
     bool committed = false;
     for (uint32_t n = 1; n < footer; ++n) {
-        assert(steadkey_device_backup_restore_next(n, frames[n].bytes, frames[n].length, false, false, 2) == STEADKEY_OK);
+        assert(restore_frame(n, frames[n].bytes, frames[n].length, false, false, 2) == STEADKEY_OK);
         if (oath_next(false, &after_abort, &restored_otp, &partial) == STEADKEY_OK) {
             committed = true;
             break;
@@ -1067,8 +1134,10 @@ static void backup_between_devices(void)
     passkey_recreated = false;
     assert(steadkey_settings_usb_apps_write(0x200) == STEADKEY_OK);
     assert(steadkey_device_backup_begin_restore(key, header, tag, 2) == STEADKEY_OK);
+    pin_restores = oath_restores = 0;
     for (uint32_t n = 1; n <= footer; ++n)
-        assert(steadkey_device_backup_restore_next(n, frames[n].bytes, frames[n].length, n == footer, false, 2) == STEADKEY_OK);
+        assert(restore_frame(n, frames[n].bytes, frames[n].length, n == footer, false, 2) == STEADKEY_OK);
+    assert(pin_restores == 1 && oath_restores == 1);
     assert(passkey_recreated && !steadkey_device_backup_active(2));
     check_full_login(&created.id, &login);
     assert(lookup(new_index) && memcmp(&lookup(new_index)->key, &source_index_key, sizeof(source_index_key)) &&
@@ -1182,12 +1251,14 @@ static void backup_large_blob(void)
         STEADKEY_ERR_RECORD_BINDING_MISMATCH);
     blob[5] ^= 1;
     assert(steadkey_device_backup_begin_restore(key, header, tag, 2) == STEADKEY_OK);
+    const unsigned prior = pin_restores;
     assert(steadkey_device_backup_restore_next(1, frames[0].bytes, frames[0].length, false, false, 2) == STEADKEY_OK);
+    assert(!steadkey_device_backup_challenge(1, 2) && prior == pin_restores);
     steadkey_device_backup_abort();
     assert(steadkey_device_backup_check_empty(2) == STEADKEY_OK);
     assert(steadkey_device_backup_begin_restore(key, header, tag, 2) == STEADKEY_OK);
     for (unsigned i = 0; i < 4; ++i)
-        assert(steadkey_device_backup_restore_next(i + 1, frames[i].bytes, frames[i].length,
+        assert(restore_frame(i + 1, frames[i].bytes, frames[i].length,
             i == 3, false, 2) == STEADKEY_OK);
     assert(steadkey_device_backup_create_entry(DEVICE_BACKUP_LARGE_BLOB, false, blob, sizeof(blob)) ==
         STEADKEY_ERR_ALREADY_EXISTS);
@@ -1209,6 +1280,7 @@ int main(void)
     login_wire_boundary();
     web_card_gate();
     note_capability();
+    restore_authorization();
     backup_between_devices();
     backup_large_blob();
     puts(STEADKEY_SECURE_NOTES ?

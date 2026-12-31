@@ -962,6 +962,17 @@ class Board:
 
     async def start_restore(self, header, tag, key):
         await self.management_call(12, {2: self.wrap(12, key, header), 3: header, 4: tag})
+        self.restore_prompts = 0
+
+    async def restore_frame(self, sequence, frame, pin):
+        reply = await self.management_call(13, {2: sequence, 3: frame, 5: True})
+        if isinstance(reply, dict) and 1 in reply:
+            challenge = reply[1]
+            self.restore_prompts += 1
+            verify(self.restore_prompts == 1 and isinstance(challenge, bytes) and len(challenge) == 16,
+                   "One destination PIN challenge per restore")
+            proof = self.wrap(13, hashlib.sha256(pin).digest()[:16], challenge)
+            await self.management_call(13, {2: sequence, 4: proof})
 
     async def export_vault(self, limit):
         salt = os.urandom(16)
@@ -1425,9 +1436,10 @@ async def run_matrix(board, full, resume_passkeys, usb_serial=None):
 
         await board.start_restore(header, tag, backup_key)
         for sequence, frame in enumerate(frames, 1):
-            await board.management_call(13, {2: sequence, 3: frame})
+            await board.restore_frame(sequence, frame, PIN)
             if sequence % 256 == 0:
                 print(f"Accepted {sequence} authenticated backup frames", flush=True)
+        verify(board.restore_prompts == 1, "An unlocked destination still requires its current PIN")
         await board.management_call(14, {2: len(frames) + 1, 3: footer})
         if usb_serial:
             verify(await usb_large_blob(board, usb_serial) == expected_blob,
@@ -1698,7 +1710,8 @@ async def key_design_matrix(board, usb_serial=None):
                    "Cleared board has empty largeBlobs array")
         await board.start_restore(header, tag, backup_key)
         for seq, frame in enumerate(frames, 1):
-            await board.management_call(13, {2: seq, 3: frame})
+            await board.restore_frame(seq, frame, ROTATED_PIN)
+        verify(board.restore_prompts == 1, "An unlocked destination still requires its current PIN")
         await board.management_call(14, {2: len(frames) + 1, 3: footer})
         if usb_serial:
             verify(await usb_large_blob(board, usb_serial) == expected_blob,

@@ -1,4 +1,5 @@
 #pragma once
+#include "usecase/pin_vault.h"
 #include "record/types_record.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -44,3 +45,6 @@ steadkey_result steadkey_device_backup_begin_restore(const uint8_t key[DEVICE_BA
     int64_t now);
 steadkey_result steadkey_device_backup_restore_next(uint32_t sequence, const uint8_t *frame, size_t length,
     bool finish, bool oath_granted, int64_t now);
+
+const uint8_t *steadkey_device_backup_challenge(uint32_t sequence, int64_t now);
+steadkey_result steadkey_device_backup_confirm(uint32_t sequence, pin_input_material *pin, int64_t now);

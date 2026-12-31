@@ -1,4 +1,5 @@
 #pragma once
+#include "record_crypto.h"
 #include "hal/vault_storage.h"
 #include <stdbool.h>
 
@@ -33,6 +34,7 @@ typedef struct {
     pin_check_record prepared_check; /* Only NEW; zero for OLD. */
 } pin_change_record;
 
+void pin_encode_check(const pin_check_record *check, uint8_t wire[3 + CHECK_SIZE]);
 bool pin_check_record_valid(const pin_check_record *check);
 steadkey_result pin_check_record_binding(const pin_check_record *check, uint8_t digest[32]);
 steadkey_result pin_change_record_exists(pin_change_record_role role);

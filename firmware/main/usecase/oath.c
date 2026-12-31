@@ -1,3 +1,4 @@
+#include "bootstrap.h"
 #include "usecase/oath.h"
 #include "hal/crypto.h"
 #include "hal/random.h"
@@ -27,9 +28,10 @@ static bool valid_check(const oath_check_record *state)
     return (state->area == 'a' || state->area == 'b') && state->has_password <= 1;
 }
 
-static steadkey_result read_check(oath_check_record *out)
+static steadkey_result read_check(oath_check_record *out, bool *fresh)
 {
     steadkey_result rc = oath_check_find_unique(out);
+    if (fresh) *fresh = rc == STEADKEY_ERR_OATH_CHECK_NOT_FOUND;
     if (rc == STEADKEY_ERR_OATH_CHECK_NOT_FOUND) {
         /* A missing state is only fresh provisioning if both areas are empty. */
         uint32_t a, b;
@@ -43,7 +45,12 @@ static steadkey_result read_check(oath_check_record *out)
 
 static steadkey_result storage_key(const oath_check_record *state, vault_item_key *key)
 {
-    return totp_prepare_key(state->has_password ? state->access_key : NULL, key);
+    steadkey_result rc = oath_key_open(state, key, !steadkey_runtime_read_only());
+    if (rc) {
+        bool pending;
+        if (key_state_pending(KEY_OATH, &pending) || pending) { changing = true; revoke(); }
+    }
+    return rc;
 }
 
 static steadkey_result cache_open(const oath_check_record *state, vault_item_key *out)
@@ -79,7 +86,18 @@ static steadkey_result resume_change(void)
     steadkey_result rc = oath_change_find_unique(false, &previous);
     const steadkey_result pending = oath_change_find_unique(true, &next);
     changing = rc != STEADKEY_ERR_OATH_CHANGE_RECORD_NOT_FOUND || pending != STEADKEY_ERR_OATH_CHANGE_RECORD_NOT_FOUND;
-    if (!changing) { rc = STEADKEY_OK; goto done; }
+    if (!changing) {
+        bool pending;
+        rc = key_state_pending(KEY_OATH, &pending);
+        if (!rc && pending) rc = key_state_resume(KEY_OATH, NULL);
+        changing = rc != STEADKEY_OK;
+        goto done;
+    }
+    bool legacy = false;
+    uint8_t wire[18];
+    steadkey_result format = key_state_read(KEY_OATH, wire, &legacy);
+    mbedtls_platform_zeroize(wire, sizeof(wire));
+    if (format || !legacy) { rc = format ? format : STEADKEY_ERR_OATH_CHANGE_STATE_INVALID; goto done; }
 
     if (pending == STEADKEY_ERR_OATH_CHANGE_RECORD_NOT_FOUND && rc == STEADKEY_OK) {
         /* NEW is published before any move, and removed first after commit. */
@@ -93,7 +111,7 @@ static steadkey_result resume_change(void)
         rc = STEADKEY_ERR_OATH_CHANGE_STATE_INVALID;
         goto done;
     }
-    rc = read_check(&active);
+    rc = read_check(&active, NULL);
     if (rc != STEADKEY_OK) goto done;
     if (active.area == next.source) {
         rc = totp_move_all(next.source, next.next.area, &previous.key, &next.key);
@@ -111,17 +129,23 @@ done:
     return rc;
 }
 
+static steadkey_result finish_reset(void);
+
 steadkey_result oath_bootstrap(void)
 {
     revoke();
-    return resume_change();
+    changing = true;
+    bool pending;
+    steadkey_result rc = oath_reset_pending(&pending);
+    if (rc) return rc;
+    return pending ? finish_reset() : resume_change();
 }
 
 steadkey_result oath_access(bool *protected, oath_application_id *id, uint8_t key[OATH_AUTH_KEY_BYTES])
 {
     if (changing) return STEADKEY_ERR_OATH_CHANGE_IN_PROGRESS;
     oath_check_record state = {0};
-    steadkey_result rc = read_check(&state);
+    steadkey_result rc = read_check(&state, NULL);
     if (rc == STEADKEY_OK && id) {
         rc = oath_id_find_unique(id);
         if (rc == STEADKEY_ERR_OATH_ID_NOT_FOUND) {
@@ -140,9 +164,11 @@ static steadkey_result open_context(bool authorized, vault_record_context *ctx, 
 {
     if (changing) return STEADKEY_ERR_OATH_CHANGE_IN_PROGRESS;
     oath_check_record state = {0};
-    steadkey_result rc = read_check(&state);
-    if (rc == STEADKEY_OK && state.has_password && !authorized) rc = STEADKEY_ERR_OATH_AUTHORIZATION_REQUIRED;
-    if (rc == STEADKEY_OK) rc = cache_open(&state, key);
+    bool fresh;
+    steadkey_result rc = read_check(&state, &fresh);
+    if (!rc && state.has_password && !authorized) rc = STEADKEY_ERR_OATH_AUTHORIZATION_REQUIRED;
+    if (!rc && fresh) rc = steadkey_runtime_read_only() ? STEADKEY_ERR_ACCESS_DENIED : oath_key_commit(&state, KEY_INITIAL, key);
+    else if (!rc && !fresh) rc = cache_open(&state, key);
     if (rc == STEADKEY_OK) *ctx = (vault_record_context){.area = (char)state.area, .record_key = key};
     mbedtls_platform_zeroize(&state, sizeof(state));
     return rc;
@@ -161,51 +187,63 @@ steadkey_result oath_set_access(bool authorized, const uint8_t *key)
 {
     if (changing) return STEADKEY_ERR_OATH_CHANGE_IN_PROGRESS;
     oath_check_record active = {0};
-    oath_change_record previous = {0}, next = {0};
-    steadkey_result rc = read_check(&active);
-    if (rc != STEADKEY_OK) goto done;
+    bool fresh;
+    vault_item_key dek = {0};
+    steadkey_result rc = read_check(&active, &fresh);
+    if (rc) goto done;
     if (active.has_password && !authorized) { rc = STEADKEY_ERR_OATH_AUTHORIZATION_REQUIRED; goto done; }
     if ((!key && !active.has_password) ||
         (key && active.has_password && !mbedtls_ct_memcmp(key, active.access_key, sizeof(active.access_key)))) goto done;
-    previous.source = next.source = active.area;
-    next.next.area = active.area == 'a' ? 'b' : 'a';
-    next.next.has_password = key != NULL;
-    if (key) memcpy(next.next.access_key, key, sizeof(next.next.access_key));
-    uint32_t target;
-    rc = totp_count(next.next.area, &target);
-    if (rc != STEADKEY_OK) goto done;
-    if (target) { rc = STEADKEY_ERR_OATH_CHANGE_STATE_INVALID; goto done; }
-    /* A failed move is resumed on every boot. Catch existing damage while
-     * the old area is still usable and no change record has been published. */
-    rc = storage_key(&active, &previous.key);
-    if (rc == STEADKEY_OK) rc = totp_check_move_source(active.area, &previous.key);
-    if (rc != STEADKEY_OK) goto done;
-    /* Ensure first-ever provisioning publishes its old area before a move can
-       put rows in B, even when the initial store was empty. */
-    rc = oath_check_upsert(&active);
-    if (rc != STEADKEY_OK) goto done;
-    rc = storage_key(&next.next, &next.key);
-    if (rc == STEADKEY_OK && RANDOM_ARRAY(previous.operation) != STEADKEY_OK) rc = STEADKEY_ERR_CRYPTO_OPERATION_FAILED;
-    if (rc != STEADKEY_OK) goto done;
-    memcpy(next.operation, previous.operation, sizeof(next.operation));
-    rc = oath_change_create(false, &previous);
-    if (rc == STEADKEY_OK) rc = oath_change_create(true, &next);
-    /* A failed write may have published either record. Resolve it exactly
-       as on boot before allowing any further access to either bank. */
-    changing = true;
+    if (!fresh) rc = oath_key_open(&active, &dek, false);
+    if (rc) goto done;
+    active.has_password = key != NULL;
+    memset(active.access_key, 0, sizeof(active.access_key));
+    if (key) memcpy(active.access_key, key, sizeof(active.access_key));
     revoke();
-    const steadkey_result recovered = resume_change();
-    if (recovered != STEADKEY_OK || rc == STEADKEY_OK) rc = recovered;
+    rc = oath_key_commit(&active, fresh ? KEY_INITIAL : KEY_CHANGE, &dek);
+    if (rc) {
+        bool pending;
+        changing = key_state_pending(KEY_OATH, &pending) || pending;
+    }
 done:
     mbedtls_platform_zeroize(&active, sizeof(active));
-    mbedtls_platform_zeroize(&previous, sizeof(previous));
-    mbedtls_platform_zeroize(&next, sizeof(next));
+    mbedtls_platform_zeroize(&dek, sizeof(dek));
+    return rc;
+}
+
+steadkey_result oath_restore_key(bool authorized)
+{
+    if (changing) return STEADKEY_ERR_OATH_CHANGE_IN_PROGRESS;
+    oath_check_record state = {0};
+    vault_item_key dek = {0};
+    bool fresh;
+    steadkey_result rc = read_check(&state, &fresh);
+    if (!rc && state.has_password && !authorized) rc = STEADKEY_ERR_OATH_AUTHORIZATION_REQUIRED;
+    for (char a = 'a'; !rc && a <= 'b'; ++a) {
+        uint32_t count;
+        rc = totp_count(a, &count);
+        if (!rc && count) rc = STEADKEY_ERR_BACKUP_TARGET_NOT_EMPTY;
+    }
+    if (!rc && !fresh) rc = oath_key_open(&state, &dek, false);
+    if (!rc) {
+        oath_forget_key();
+        rc = oath_key_commit(&state, fresh ? KEY_INITIAL : KEY_RESTORE, &dek);
+    }
+    mbedtls_platform_zeroize(&state, sizeof(state));
+    mbedtls_platform_zeroize(&dek, sizeof(dek));
     return rc;
 }
 
 steadkey_result oath_reset(void)
 {
     revoke();
+    changing = true;
+    steadkey_result rc = oath_reset_mark(true);
+    return rc ? rc : finish_reset();
+}
+
+static steadkey_result finish_reset(void)
+{
     for (char area = 'a'; area <= 'b'; ++area) {
         steadkey_result rc;
         do { rc = totp_delete_first(area); } while (rc == STEADKEY_OK);
@@ -221,7 +259,8 @@ steadkey_result oath_reset(void)
         rc = oath_id_delete();
         if (rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) rc = STEADKEY_OK;
     }
-    if (rc == STEADKEY_OK) changing = false;
+    if (!rc) rc = oath_reset_mark(false);
+    if (!rc) changing = false;
     return rc;
 }
 
@@ -229,7 +268,7 @@ steadkey_result oath_count(uint32_t *out)
 {
     if (changing) return STEADKEY_ERR_OATH_CHANGE_IN_PROGRESS;
     oath_check_record active = {0};
-    steadkey_result rc = read_check(&active);
+    steadkey_result rc = read_check(&active, NULL);
     if (rc == STEADKEY_OK) rc = totp_count(active.area, out);
     mbedtls_platform_zeroize(&active, sizeof(active));
     return rc;
@@ -266,15 +305,6 @@ static steadkey_result save(bool authorized, const vault_entry_id *target, const
     vault_item_key key = {0};
     vault_record_context ctx;
     steadkey_result rc = open_context(authorized, &ctx, &key);
-    if (rc == STEADKEY_OK && !target) {
-        oath_check_record first = {0};
-        const steadkey_result exists = oath_check_find_unique(&first);
-        if (exists == STEADKEY_ERR_OATH_CHECK_NOT_FOUND) {
-            first.area = (uint8_t)ctx.area;
-            rc = oath_check_upsert(&first);
-        } else if (exists != STEADKEY_OK) rc = exists;
-        mbedtls_platform_zeroize(&first, sizeof(first));
-    }
     if (rc == STEADKEY_OK)
         rc = target ? totp_update(&ctx, target, data, saved) : replace_by_name ? totp_upsert(&ctx, data, saved) :
              totp_create(&ctx, original, data, saved);

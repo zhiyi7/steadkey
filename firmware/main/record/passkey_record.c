@@ -82,6 +82,17 @@ static void rp_prefix(const uint8_t hash[RP_BYTES], char out[RP_PREFIX + 1])
     out[RP_PREFIX] = '\0';
 }
 
+steadkey_result passkey_validate_import_id(const passkey_credential_id *id, const passkey_item_data *data)
+{
+    if (!id || !fits_record(data) || !record_is_alnum(id->bytes, ID_BYTES)) return STEADKEY_ERR_INVALID_ARGUMENT;
+    uint8_t hash[RP_BYTES];
+    steadkey_result rc = hash_rp(data, hash);
+    if (rc) return rc;
+    char prefix[RP_PREFIX + 1];
+    rp_prefix(hash, prefix);
+    return memcmp(id->bytes, prefix, RP_PREFIX) ? STEADKEY_ERR_RECORD_BINDING_MISMATCH : STEADKEY_OK;
+}
+
 static steadkey_result resolve_rp(const passkey_rp_query *query, passkey_rp_id_hash *out)
 {
     if (!query || !query->bytes) return STEADKEY_ERR_INVALID_ARGUMENT;

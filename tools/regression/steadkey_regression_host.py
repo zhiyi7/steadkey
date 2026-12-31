@@ -275,6 +275,8 @@ def inside_host(rp2350_oath=False, wire=False, wire_only=False):
         print(run([str(build / "steadkey_link_host")]), flush=True)
         print(run([str(build / "steadkey_entropy_fallback_host")]), flush=True)
         print(run([str(build / "steadkey_card_crypto_ccid_host")]), flush=True)
+        with tempfile.TemporaryDirectory(prefix="steadkey-keys-") as fixture:
+            print(run([str(build / "steadkey_ctap_ppuat_host"), "key-states"], cwd=fixture), flush=True)
         with tempfile.TemporaryDirectory(prefix="steadkey-ppuat-") as fixture:
             print(run([str(build / "steadkey_ctap_ppuat_host"), "ctap-ppuat"], cwd=fixture), flush=True)
             verify_ed25519(Path(fixture))

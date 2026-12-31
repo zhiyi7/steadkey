@@ -27,7 +27,8 @@ bool pin_vault_is_unlocked(void);
 void pin_vault_lock(void);
 steadkey_result pin_vault_copy_key(vault_item_key *out, vault_item_area *area);
 
-/* Only main-PIN records move. Call on the serialized worker, or at startup
+steadkey_result pin_vault_restore(pin_input_material *material);
+/* Call on the serialized worker, or at startup
  * after the native storage and device root are ready. */
 steadkey_result pin_vault_change(const pin_input_material *old_pin, const uint8_t padded_new_pin[64]);
 steadkey_result pin_vault_resume_change(void);

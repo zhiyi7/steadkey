@@ -10,6 +10,7 @@ steadkey_result fido_register(const passkey_item_data *attributes, const uint8_t
 steadkey_result fido_register_with_hmac(const passkey_item_data *attributes, const uint8_t rp_hash[32], bool resident,
     uint8_t id[FIDO_SEALED_ID_MAX], size_t *id_length, passkey_public_key *public_key,
     uint8_t *large_blob_key, const uint8_t *hmac_salts, size_t hmac_salts_length, uint8_t *hmac_out);
+steadkey_result fido_validate_import(const passkey_credential_id *id, const passkey_item_data *row);
 steadkey_result fido_create_resident(const passkey_credential_id *id, const passkey_item_data *row);
 steadkey_result fido_find(const uint8_t *id, size_t id_length, const passkey_rp_id_hash *rp,
     bool user_verified, passkey_item_data *out);

@@ -13,7 +13,7 @@ typedef steadkey_result (*vault_root_mac)(const void *input, size_t length, uint
 
 typedef struct {
     uint8_t data[KEY_SIZE];
-    uint8_t check[KEY_SIZE];
+    uint8_t check[KEY_SIZE], wrap[KEY_SIZE];
 } vault_keys;
 
 steadkey_result vault_derive(vault_root_mac root_mac, const uint8_t material[PIN_MATERIAL_SIZE],

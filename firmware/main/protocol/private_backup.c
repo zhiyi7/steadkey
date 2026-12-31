@@ -65,6 +65,9 @@ static bool backup_add_entropy(cbor_item args, const uint8_t transport[32], cbor
 static uint8_t transfer_status(steadkey_result rc)
 {
     switch (rc) {
+    case STEADKEY_ERR_PIN_VERIFICATION_MISMATCH: return STEADKEY_PRIVATE_STATUS_PININVALID;
+    case STEADKEY_ERR_PIN_COOLDOWN_ACTIVE: return STEADKEY_CTAP_STATUS_PIN_COOLDOWN;
+    case STEADKEY_ERR_CONFIRMATION_PIN_REQUIRED: return STEADKEY_PRIVATE_STATUS_PINREQUIRED;
     case STEADKEY_ERR_BACKUP_TRANSFER_BUSY: return STEADKEY_PRIVATE_STATUS_MANAGEMENTBUSY;
     case STEADKEY_ERR_BACKUP_STORAGE_UNAVAILABLE: return STEADKEY_PRIVATE_STATUS_STORAGEREADONLY;
     case STEADKEY_ERR_BACKUP_TARGET_NOT_EMPTY: return STEADKEY_PRIVATE_STATUS_RESTORETARGETNOTEMPTY;
@@ -155,10 +158,39 @@ static uint8_t run_transfer(uint64_t op, cbor_item args, cbor_writer *writer, in
         }
         return STEADKEY_PRIVATE_STATUS_OK;
     }
+    const cbor_item proof = cbor_key(args, 4);
+    if (proof.encoded && op == STEADKEY_PRIVATE_BUSINESS_BACKUP_RESTORE_CHUNK) {
+        const uint8_t *challenge = steadkey_device_backup_challenge(field.value, now);
+        const uint8_t *transport = steadkey_management_backup_key();
+        uint8_t aad[17] = {STEADKEY_PRIVATE_BUSINESS_BACKUP_RESTORE_CHUNK};
+        pin_input_material pin = {0};
+        steadkey_result rc = STEADKEY_ERR_BACKUP_AUTHENTICATION_FAILED;
+        if (challenge && transport && backup_bytes(proof, 12 + sizeof(pin.bytes) + 16)) {
+            memcpy(aad + 1, challenge, 16);
+            rc = steadkey_gcm(false, transport, proof.data, aad, sizeof(aad), proof.data + 12,
+                proof.length - 12, pin.bytes, sizeof(pin.bytes));
+        }
+        if (!rc) rc = steadkey_device_backup_confirm(field.value, &pin, now);
+        else { steadkey_device_backup_abort(); rc = STEADKEY_ERR_BACKUP_AUTHENTICATION_FAILED; }
+        mbedtls_platform_zeroize(&pin, sizeof(pin));
+        if (!pin_vault_is_unlocked()) steadkey_close_credential_sessions();
+        return transfer_status(rc);
+    }
     const cbor_item frame = cbor_key(args, 3);
     if (frame.type != 2 || !frame.encoded) return STEADKEY_PRIVATE_STATUS_INVALIDARGUMENT;
-    return transfer_status(steadkey_device_backup_restore_next(field.value, frame.data, frame.length,
-        op == STEADKEY_PRIVATE_BUSINESS_BACKUP_RESTORE_FINISH, granted, now));
+    steadkey_result rc = steadkey_device_backup_restore_next(field.value, frame.data, frame.length,
+        op == STEADKEY_PRIVATE_BUSINESS_BACKUP_RESTORE_FINISH, granted, now);
+    if (rc == STEADKEY_ERR_CONFIRMATION_PIN_REQUIRED) {
+        const cbor_item supported = cbor_key(args, 5);
+        const uint8_t *challenge = steadkey_device_backup_challenge(field.value, now);
+        if (!challenge || supported.type != 7 || supported.value != 21) {
+            steadkey_device_backup_abort();
+            return STEADKEY_PRIVATE_STATUS_PINREQUIRED;
+        }
+        cbor_head(writer, 5, 1); cbor_int(writer, 1); cbor_bytes(writer, challenge, 16);
+        return STEADKEY_PRIVATE_STATUS_OK;
+    }
+    return transfer_status(rc);
 }
 
 bool steadkey_private_backup_operation(uint64_t op)

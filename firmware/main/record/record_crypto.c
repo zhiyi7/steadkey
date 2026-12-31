@@ -36,6 +36,8 @@ steadkey_result vault_derive(vault_root_mac root_mac, const uint8_t material[PIN
     mbedtls_platform_zeroize(prekey, sizeof(prekey));
     if (!rc) rc = expand(master, data_label, sizeof(data_label) - 1, keys->data);
     if (!rc) rc = expand(master, check_label, sizeof(check_label) - 1, keys->check);
+    static const uint8_t wrap_label[] = "SteadKey vault wrap v1";
+    if (!rc) rc = expand(master, wrap_label, sizeof(wrap_label) - 1, keys->wrap);
     mbedtls_platform_zeroize(master, sizeof(master));
     if (rc) mbedtls_platform_zeroize(keys, sizeof(*keys));
     return rc;

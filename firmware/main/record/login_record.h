@@ -42,6 +42,7 @@ typedef struct {
  * The Record layer uses it for indexing, never persists it in the body. */
 typedef size_t (*login_key_fn)(const login_item_target *target, login_target_kind *kind,
     char key[LOGIN_LOOKUP_KEY_BYTES]);
+steadkey_result login_measure_body(login_item_data *fields, size_t *size);
 steadkey_result login_find_unique(const vault_record_context *storage, const vault_entry_id *id,
     uint32_t expected_revision, login_item_data *out);
 /* NULL id generates one; a supplied ID must be unused. No overwrite. */

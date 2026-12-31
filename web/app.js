@@ -2629,6 +2629,38 @@ submit("#backup", async (form) => {
     }
 });
 
+async function confirmRestorePIN(sequence, challenge, epoch) {
+    if (!(challenge instanceof Uint8Array) || challenge.length !== 16)
+        throw Error(t("设备验证请求无效", "Invalid device challenge"));
+    const input = document.createElement("input");
+    input.type = "password";
+    input.autocomplete = "off";
+    input.placeholder = t("目标设备当前 PIN", "Current PIN of the destination device");
+    input.setAttribute("aria-label", input.placeholder);
+    const current = board;
+    let raw, hash;
+    try {
+        if (!await ask(t("验证恢复 PIN", "Verify PIN for restore"),
+            [t("请再次输入目标设备的当前 PIN。", "Enter the destination device’s current PIN again."), input]))
+            throw Error(t("已取消恢复", "Restore cancelled"));
+        requireVisibleTransfer(epoch);
+        raw = pinBytes(input.value);
+        input.value = "";
+        hash = new Uint8Array(await crypto.subtle.digest("SHA-256", raw));
+        raw.fill(0);
+        const proof = await wrapBackupKey(13, hash.subarray(0, 16), challenge);
+        hash.fill(0);
+        requireVisibleTransfer(epoch);
+        if (board !== current) throw Error(t("连接已变化", "Connection changed"));
+        await manage(13, [[2, sequence], [4, proof]]);
+    } finally {
+        input.value = "";
+        input.remove();
+        raw?.fill(0);
+        hash?.fill(0);
+    }
+}
+
 submit("#restore", async (form) => {
     const file = form.elements.file.files[0];
     const password = form.elements.password.value;
@@ -2679,7 +2711,8 @@ submit("#restore", async (form) => {
         key.fill(0);
         for (const [index, frame] of frames.entries()) {
             requireVisibleTransfer(epoch);
-            await manage(13, [[2, index + 1], [3, frame]]);
+            const reply = await manage(13, [[2, index + 1], [3, frame], [5, true]]);
+            if (reply?.has(1)) await confirmRestorePIN(index + 1, reply.get(1), epoch);
             if ((index + 1) % 32 === 0) status(isEnglish() ? `Restored ${index + 1} segments` : "已写入 " + (index + 1) + " 个数据段");
         }
         requireVisibleTransfer(epoch);

@@ -3,6 +3,7 @@
 #include "settings.h"
 #include "record/shortcut_record.h"
 
+bool steadkey_shortcut_text_valid(const uint8_t *text, size_t length);
 steadkey_result steadkey_shortcut_read(uint16_t binding, steadkey_macro *out);
 steadkey_result steadkey_shortcut_save(uint16_t binding, const uint8_t *text, size_t length);
 steadkey_result steadkey_shortcut_clear_all(void);

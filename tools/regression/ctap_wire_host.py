@@ -151,7 +151,8 @@ class WireTests(unittest.TestCase):
                     expected["hmac-secret"] = encrypted
                 # The second credential predates extension support. §12.7
                 # omits hmac-secret, while §12.2 still requires the empty bstr.
-                cases.verify(key, response, challenge, expected, large if number == 1 else None)
+                # Both restored legacy vectors carry BE=1 and BS=1.
+                cases.verify(key, response, challenge, expected, large if number == 1 else None, backed_up=True)
 
     def test_ble(self):
         ctap = Ctap2(NativeDevice(self.process, 1))

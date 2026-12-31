@@ -37,7 +37,7 @@ include("../../cmake/usb-identity.cmake")
 set(common
     usecase/local_input_policy input/local_buttons input/button_dispatch state_machine/light_state auth/physical_touch protocol/cbor protocol/ctap_wire
     hal/crypto hal/random usecase/settings usecase/shortcut bootstrap hal/oath_crypto auth/oath_session
-    usecase/oath record/record_crypto root_key/root_service record/record_utils record/banked_record
+    usecase/oath record/record_crypto record/key_state root_key/root_service record/record_utils record/banked_record
     record/passkey_record record/pin_record usecase/pin_vault usecase/fido record/totp_record record/login_record
     record/shortcut_record record/settings_record record/boot_record record/oath_id_record
     record/autofill_client_record record/fido_record record/u2f_record record/pgp_record record/piv_record

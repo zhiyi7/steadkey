@@ -148,12 +148,12 @@ class ExtensionCases:
             request.update({6: self.protocol.authenticate(self.token(2), challenge), 7: self.protocol.VERSION})
         return self.ctap.send_cbor(2, request, on_keepalive=self.keepalive), challenge
 
-    def verify(self, key, response, challenge, expected, large_key=None, cached=False):
+    def verify(self, key, response, challenge, expected, large_key=None, cached=False, *, backed_up=False):
         check(response[1] == {"id": key.credential_id, "type": "public-key"}, "Wrong credential")
         check(set(response) <= {1, 2, 3, 4, 5, 7}, "Unexpected GA fields")
         check((7 in response) == (large_key is not None) and response.get(7) == large_key, "GA largeBlobKey")
         be = 0x08 if len(key.credential_id) == 32 else 0
-        check_auth(response[2], self.rp, expected, (0x01 if cached else 0x05) | be)
+        check_auth(response[2], self.rp, expected, (0x01 if cached else 0x05) | be | (0x10 if backed_up else 0))
         key.public_key.verify(response[2] + challenge, response[3])
 
     def blob(self, rk, value):

@@ -57,10 +57,13 @@ static steadkey_result export_vault_item(uint8_t kind, vault_item_cursor *cursor
     return rc;
 }
 
+static bool needs_pin(void);
+static steadkey_result before_import(bool oath, bool granted);
+
 static steadkey_result import_vault_item(uint8_t kind, const uint8_t *data, size_t length)
 {
     cbor_item frame, id, fields;
-    if (!cbor_parse(data, length, &frame) || frame.type != 4 || frame.value != 2)
+    if (!cbor_parse(data, length, &frame) || frame.encoded_length != length || frame.type != 4 || frame.value != 2)
         return STEADKEY_ERR_RECORD_FORMAT_INVALID;
     cbor_reader reader = cbor_children(frame);
     steadkey_wire_item row = {0};
@@ -68,11 +71,18 @@ static steadkey_result import_vault_item(uint8_t kind, const uint8_t *data, size
     if (!cbor_read(&reader, &id) || !steadkey_item_wire_id(id, &original) ||
         !cbor_read(&reader, &fields) || !steadkey_item_decode_fields(kind, fields, &row))
         return STEADKEY_ERR_RECORD_FORMAT_INVALID;
+    if (kind == STEADKEY_ITEM_NOTE && !platform_secure_notes_supported()) return STEADKEY_ERR_NOTE_NOT_ENABLED;
+    if (needs_pin()) {
+        size_t size;
+        if (kind == STEADKEY_ITEM_LOGIN && login_measure_body(&row.login, &size)) return STEADKEY_ERR_RECORD_FORMAT_INVALID;
+        if (kind == STEADKEY_ITEM_CARD && steadkey_card_validate(&row.card)) return STEADKEY_ERR_RECORD_FORMAT_INVALID;
+    }
+    const steadkey_result ready = before_import(false, false);
+    if (ready) return ready;
     vault_item_write_result saved;
     if (kind == STEADKEY_ITEM_LOGIN) return steadkey_login_save(&original, 0, &row.login, &saved);
     if (kind == STEADKEY_ITEM_CARD) return steadkey_card_save(&original, 0, &row.card, &saved);
     if (kind == STEADKEY_ITEM_NOTE) {
-        if (!platform_secure_notes_supported()) return STEADKEY_ERR_NOTE_NOT_ENABLED;
         return steadkey_note_save(&original, 0, &row.note, &saved);
     }
     return STEADKEY_ERR_INVALID_ARGUMENT;
@@ -100,13 +110,16 @@ static steadkey_result import_shortcut(const uint8_t *bytes, size_t length)
 {
     cbor_item frame, id, binding, text;
     vault_entry_id original;
-    if (!cbor_parse(bytes, length, &frame) || frame.type != 4 || frame.value != 3)
+    if (!cbor_parse(bytes, length, &frame) || frame.encoded_length != length || frame.type != 4 || frame.value != 3)
         return STEADKEY_ERR_RECORD_FORMAT_INVALID;
     cbor_reader reader = cbor_children(frame);
     if (!cbor_read(&reader, &id) || !steadkey_item_wire_id(id, &original) ||
         !cbor_read(&reader, &binding) || binding.type != 0 || binding.value > STEADKEY_SHORTCUT_LONG ||
-        !cbor_read(&reader, &text) || text.type != 3 || text.length > SHORTCUT_TEXT_MAX)
+        !cbor_read(&reader, &text) || text.type != 3 || text.length > SHORTCUT_TEXT_MAX ||
+        !steadkey_shortcut_text_valid(text.data, text.length))
         return STEADKEY_ERR_RECORD_FORMAT_INVALID;
+    const steadkey_result ready = before_import(false, false);
+    if (ready) return ready;
     shortcut_item_data item = {.binding = binding.value, .length = text.length};
     memcpy(item.text, text.data, text.length);
     const steadkey_result rc = steadkey_shortcut_import(&original, &item);
@@ -249,7 +262,9 @@ static steadkey_result create_passkey(const cbor_item v[8])
     memcpy(row.user_name, v[3].data, v[3].length);
     memcpy(row.key_material, v[4].data, v[4].length);
     memcpy(row.cred_blob, v[5].data, v[5].length);
-    const steadkey_result rc = fido_create_resident(&id, &row);
+    steadkey_result rc = needs_pin() ? fido_validate_import(&id, &row) : STEADKEY_OK;
+    if (!rc) rc = before_import(false, false);
+    if (!rc) rc = fido_create_resident(&id, &row);
     mbedtls_platform_zeroize(&row, sizeof(row));
     return rc;
 }
@@ -265,6 +280,9 @@ static steadkey_result create_oath(bool granted, const cbor_item v[9])
         return STEADKEY_ERR_RECORD_FORMAT_INVALID;
     vault_entry_id id, saved;
     memcpy(id.bytes, v[0].data, sizeof(id.bytes));
+    steadkey_result ready = totp_validate_import_id(&id, v[1].data, v[1].length);
+    if (!ready) ready = before_import(true, granted);
+    if (ready) return ready;
     totp_item_data row = {.canonical_name_length = v[1].length, .label_length = v[2].length,
         .issuer_length = v[3].length, .seed_length = v[4].length, .algorithm = v[5].value,
         .digits = v[6].value, .period_seconds = v[7].value, .touch_required = v[8].value == 21};
@@ -312,8 +330,21 @@ static struct {
     uint8_t header[DEVICE_BACKUP_HEADER], key[DEVICE_BACKUP_KEY];
     uint8_t *payload;
     size_t capacity, length, offset;
-    bool skip_unreadable, oath_empty;
+    bool skip_unreadable, oath_empty, pin_ready, oath_ready, waiting;
+    uint8_t challenge[16];
 } transfer;
+
+static bool needs_pin(void) { return transfer.mode == RESTORING && !transfer.pin_ready; }
+
+static steadkey_result before_import(bool oath, bool granted)
+{
+    if (transfer.mode != RESTORING) return STEADKEY_OK;
+    if (!oath) return transfer.pin_ready ? STEADKEY_OK : STEADKEY_ERR_CONFIRMATION_PIN_REQUIRED;
+    if (transfer.oath_ready) return STEADKEY_OK;
+    steadkey_result rc = oath_restore_key(granted);
+    if (!rc) transfer.oath_ready = true;
+    return rc;
+}
 
 static void release_payload(void)
 {
@@ -523,12 +554,10 @@ static steadkey_result restore_record(const uint8_t *plain, size_t length, bool 
     if (!limit || plain[2] || (flags & ~(FIRST | LAST)) || n > limit)
         return STEADKEY_ERR_BACKUP_FORMAT_INVALID;
     if ((flags & FIRST) && transfer.payload) return STEADKEY_ERR_BACKUP_FORMAT_INVALID;
-    if (flags == (FIRST | LAST))
-        return steadkey_device_backup_create_entry(kind, oath_granted, plain + PREFIX, n);
     if (flags & FIRST) {
-        transfer.payload = malloc(limit);
+        transfer.capacity = flags & LAST ? n : limit;
+        transfer.payload = malloc(transfer.capacity);
         if (!transfer.payload) return STEADKEY_ERR_NO_MEMORY;
-        transfer.capacity = limit;
         transfer.kind = kind;
     }
     if (!transfer.payload || transfer.kind != kind || n > transfer.capacity - transfer.length)
@@ -537,8 +566,37 @@ static steadkey_result restore_record(const uint8_t *plain, size_t length, bool 
     transfer.length += n;
     if (!(flags & LAST)) return STEADKEY_OK;
     const steadkey_result rc = steadkey_device_backup_create_entry(kind, oath_granted, transfer.payload, transfer.length);
-    release_payload();
+    if (rc == STEADKEY_ERR_CONFIRMATION_PIN_REQUIRED) {
+        if (RANDOM_ARRAY(transfer.challenge)) return STEADKEY_ERR_RANDOM_GENERATION_FAILED;
+        transfer.waiting = true;
+    } else release_payload();
     return rc;
+}
+
+const uint8_t *steadkey_device_backup_challenge(uint32_t sequence, int64_t now)
+{
+    return steadkey_device_backup_active(now) && transfer.waiting && transfer.sequence == sequence &&
+        pin_vault_is_unlocked() ? transfer.challenge : NULL;
+}
+
+steadkey_result steadkey_device_backup_confirm(uint32_t sequence, pin_input_material *pin, int64_t now)
+{
+    if (!pin) return fail(STEADKEY_ERR_INVALID_ARGUMENT);
+    if (!steadkey_device_backup_challenge(sequence, now)) {
+        mbedtls_platform_zeroize(pin, sizeof(*pin));
+        return fail(STEADKEY_ERR_BACKUP_SEQUENCE_INVALID);
+    }
+    steadkey_result rc = pin_vault_restore(pin);
+    if (rc) return fail(rc);
+    transfer.pin_ready = true;
+    transfer.waiting = false;
+    mbedtls_platform_zeroize(transfer.challenge, sizeof(transfer.challenge));
+    rc = steadkey_device_backup_create_entry(transfer.kind, false, transfer.payload, transfer.length);
+    if (rc) return fail(rc);
+    release_payload();
+    transfer.sequence++;
+    transfer.until = now + idle_us;
+    return STEADKEY_OK;
 }
 
 steadkey_result steadkey_device_backup_restore_next(uint32_t sequence, const uint8_t *frame, size_t length,
@@ -547,6 +605,7 @@ steadkey_result steadkey_device_backup_restore_next(uint32_t sequence, const uin
     if (!steadkey_device_backup_active(now) || transfer.mode != RESTORING ||
         sequence != transfer.sequence || sequence == UINT32_MAX) return STEADKEY_ERR_BACKUP_SEQUENCE_INVALID;
     if (!pin_vault_is_unlocked()) return fail(STEADKEY_ERR_ACCESS_DENIED);
+    if (transfer.waiting) return fail(STEADKEY_ERR_CONFIRMATION_PIN_REQUIRED);
     if (!frame || (finish ? length != DEVICE_BACKUP_TAG || transfer.payload :
         length <= DEVICE_BACKUP_TAG + PREFIX || length > DEVICE_BACKUP_FRAME_MAX))
         return fail(STEADKEY_ERR_BACKUP_FORMAT_INVALID);
@@ -556,6 +615,7 @@ steadkey_result steadkey_device_backup_restore_next(uint32_t sequence, const uin
     if (crypt(false, sequence, frame, size, plain))
         rc = finish ? STEADKEY_OK : restore_record(plain, size, oath_granted);
     mbedtls_platform_zeroize(plain, sizeof(plain));
+    if (transfer.waiting) return rc;
     if (rc != STEADKEY_OK) return fail(rc);
     if (finish) {
         steadkey_device_backup_abort();

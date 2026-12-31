@@ -1,6 +1,7 @@
 #pragma once
 
 #include "types_record.h"
+#include "key_state.h"
 #include "hal/oath_crypto.h"
 
 enum { OATH_APP_ID_BYTES = 8 };
@@ -10,6 +11,8 @@ steadkey_result oath_id_find_unique(oath_application_id *out);
 steadkey_result oath_id_upsert(const oath_application_id *id);
 
 steadkey_result oath_id_delete(void);
+steadkey_result oath_reset_pending(bool *pending);
+steadkey_result oath_reset_mark(bool pending);
 
 typedef struct {
     uint8_t area, has_password, access_key[OATH_AUTH_KEY_BYTES];
@@ -23,6 +26,8 @@ typedef struct {
 } oath_change_record;
 
 steadkey_result oath_check_find_unique(oath_check_record *out);
+steadkey_result oath_key_open(const oath_check_record *check, vault_item_key *dek, bool writable);
+steadkey_result oath_key_commit(const oath_check_record *check, key_operation op, vault_item_key *dek);
 steadkey_result oath_check_upsert(const oath_check_record *data);
 steadkey_result oath_check_delete(void);
 steadkey_result oath_change_find_unique(bool next, oath_change_record *out);

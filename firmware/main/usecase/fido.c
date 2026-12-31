@@ -251,6 +251,14 @@ steadkey_result fido_register(const passkey_item_data *attributes, const uint8_t
                                    NULL, 0, NULL);
 }
 
+steadkey_result fido_validate_import(const passkey_credential_id *id, const passkey_item_data *row)
+{
+    if (!row || (row->backed_up && !row->backup_eligible)) return STEADKEY_ERR_RECORD_FORMAT_INVALID;
+    steadkey_result rc = passkey_validate_import_id(id, row);
+    passkey_public_key public_key;
+    return rc ? rc : passkey_public_from_row(row, &public_key);
+}
+
 /* Restore a resident credential into the currently unlocked area. Unlike
  * registration, the RP already knows its full ID and public key. */
 steadkey_result fido_create_resident(const passkey_credential_id *id, const passkey_item_data *row)

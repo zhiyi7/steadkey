@@ -4,6 +4,7 @@ include(../../../firmware/cmake/firmware-version.cmake)
 steadkey_configure_ctap_version("../../../firmware/main/protocol/ctap_wire.c")
 
 add_executable(steadkey_oath_native_host oath_native_test.c
+    ../../../firmware/main/record/key_state.c ../../../firmware/main/record/record_crypto.c
     ../../../firmware/main/protocol/ccid_dispatch.c ../../../firmware/main/protocol/ccid_apdu.c
     ../../../firmware/main/auth/ccid_access.c
     ../../../firmware/main/usecase/oath.c ../../../firmware/main/record/oath_id_record.c
