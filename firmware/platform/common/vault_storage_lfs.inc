@@ -122,7 +122,7 @@ static steadkey_result raw_commit(const char *ns, const char *name, const void *
     if (rc) return lfs_result(rc);
     const lfs_ssize_t written = lfs_file_write(&filesystem, &file, data, (lfs_size_t)length);
     rc = lfs_file_close(&filesystem, &file);
-    if (rc) return STEADKEY_ERR_COMMIT_UNCONFIRMED;
+    if (rc) return rc == LFS_ERR_NOSPC ? STEADKEY_ERR_NO_SPACE : STEADKEY_ERR_COMMIT_UNCONFIRMED;
     if (written < 0) return lfs_result((int)written);
     return (size_t)written == length ? STEADKEY_OK : STEADKEY_ERR_COMMIT_UNCONFIRMED;
 }

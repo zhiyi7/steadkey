@@ -97,6 +97,70 @@ static void check_separate_directories(const char *path_a, const char *path_b, s
     assert(!vault_delete_item(path_b));
 }
 
+static void check_inline_out_of_space(void)
+{
+    const vault_item_key key = {0};
+    uint8_t reserve[24 * 1024] = {1}, state[207] = {2}, readback[207];
+    assert(!vault_write_item("state/reserve.tmp", &key, reserve, sizeof(reserve)));
+    assert(!raw_commit("state", "pin_check", "x", 1));
+    /* Exhaust free blocks with a mix of full-block and single-block files. */
+    uint8_t filler[4096] = {3};
+    unsigned count = 0;
+    for (size_t chunk = sizeof(filler); chunk >= 1024; chunk /= 2) {
+        for (;;) {
+            char path[32];
+            snprintf(path, sizeof(path), "piv/fill%u", count);
+            const steadkey_result rc = vault_write_item(path, &key, filler, chunk);
+            if (rc == STEADKEY_ERR_NO_SPACE) break;
+            assert(rc == STEADKEY_OK);
+            ++count;
+        }
+    }
+    /* Grow state/ with small inline entries until writing the 235-byte inline
+     * state/pin_check passes open/write and hits LFS_ERR_NOSPC in lfs_file_close(). */
+    unsigned pads = 0;
+    for (;;) {
+        steadkey_result rc = vault_write_item("state/pin_check", &key, state, sizeof(state));
+        if (rc == STEADKEY_ERR_NO_SPACE) break;
+        assert(rc == STEADKEY_OK);
+        assert(!raw_commit("state", "pin_check", "x", 1));
+        assert(pads < 128);
+        char path[32];
+        snprintf(path, sizeof(path), "state/pad%u", pads);
+        rc = vault_write_item(path, &key, state, 16);
+        if (rc == STEADKEY_ERR_NO_SPACE) break;
+        assert(rc == STEADKEY_OK);
+        ++pads;
+    }
+    uint8_t sealed_probe[sizeof(state) + SEAL_OVERHEAD] = {2};
+    lfs_file_t probe;
+    assert(lfs_file_open(&filesystem, &probe, "/vault/state/pin_check",
+        LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC) == 0);
+    assert(lfs_file_write(&filesystem, &probe, sealed_probe, sizeof(sealed_probe)) ==
+        (lfs_ssize_t)sizeof(sealed_probe));
+    assert(lfs_file_close(&filesystem, &probe) == LFS_ERR_NOSPC);
+    assert(vault_write_item("state/pin_check", &key, state, sizeof(state)) == STEADKEY_ERR_NO_SPACE);
+    /* Deleting the reserve frees blocks so the inline write succeeds on retry. */
+    assert(!vault_delete_item("state/reserve.tmp"));
+    state[0] = 0x7a;
+    assert(!vault_write_item("state/pin_check", &key, state, sizeof(state)));
+    size_t n;
+    assert(!vault_read_item("state/pin_check", &key, readback, sizeof(readback), &n));
+    assert(n == sizeof(state) && !memcmp(state, readback, sizeof(state)));
+    for (unsigned i = 0; i < count; ++i) {
+        char path[32];
+        snprintf(path, sizeof(path), "piv/fill%u", i);
+        assert(!vault_delete_item(path));
+    }
+    assert(!vault_delete_namespace("piv"));
+    for (unsigned i = 0; i < pads; ++i) {
+        char path[32];
+        snprintf(path, sizeof(path), "state/pad%u", i);
+        assert(!vault_delete_item(path));
+    }
+    assert(!vault_delete_item("state/pin_check"));
+}
+
 int main(void)
 {
     assert(steadkey_crypto_init() == STEADKEY_OK);
@@ -168,6 +232,7 @@ int main(void)
     }
     assert(vault_delete_namespace("a/totp") == STEADKEY_OK);
     assert(lfs_stat(&filesystem, "/vault/a/totp", &info) == LFS_ERR_NOENT);
+    check_inline_out_of_space();
     assert(raw_commit("unknown/nested", "not_in_schema", value, sizeof(value)) == STEADKEY_OK);
     assert(vault_write_item("piv/old", &key, value, sizeof(value)) == STEADKEY_OK);
     cursor = (vault_namespace_cursor){0};
