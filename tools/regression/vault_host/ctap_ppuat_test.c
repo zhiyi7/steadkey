@@ -41,7 +41,7 @@ void platform_private_link_unlock(void) {}
 enum { RESIDENT_ID_BYTES = sizeof(((passkey_credential_id *)0)->bytes) };
 
 /* Host fixture entropy only; firmware crypto and persisted records are real. */
-extern unsigned host_bank_opens;
+extern unsigned host_bank_opens, host_pin_migration_reads;
 static bool fail_entropy;
 
 steadkey_result random_bytes(void *out, size_t length)
@@ -890,7 +890,6 @@ static void test_pin_states(void)
     assert(pin_vault_change(&pin, next_pin) == STEADKEY_ERR_VAULT_BACKEND_OPERATION_FAILED);
     assert(!pin_vault_is_unlocked());
     assert(!unsetenv("STEADKEY_TEST_FAIL_WRITE"));
-    assert(!pin_vault_resume_change());
     pin_input_material next;
     assert(!steadkey_sha256(next_pin, 4, hash));
     memcpy(next.bytes, hash, sizeof(next.bytes));
@@ -934,7 +933,17 @@ static void test_pin_states(void)
             assert(!pin_check_record_binding(&check, change.check_binding));
             assert(!pin_change_record_create(PIN_CHANGE_RECORD_OLD, &change));
             assert(!pin_change_record_create(PIN_CHANGE_RECORD_NEW, &change));
-            assert(!pin_vault_resume_change());
+            assert(!setenv("STEADKEY_TEST_FAIL_READ", "vault-nvs-7374617465/pinchgnew", 1));
+            assert(pin_vault_resume_change() != STEADKEY_OK);
+            assert(!unsetenv("STEADKEY_TEST_FAIL_READ"));
+            const unsigned reads = host_pin_migration_reads;
+            pin_vault_status status;
+            assert(!pin_vault_get_status(&status) && status.change_pending);
+            assert(pin_vault_unlock(&pin, &result) == STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS);
+            assert(pin_vault_change(&pin, next_pin) == STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS);
+            assert(fido_read_ppuat(false, &(fido_ppuat_data){0}) == STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS);
+            assert(host_pin_migration_reads == reads);
+            assert(!pin_vault_resume_change() && !pin_vault_migration_pending());
         }
         assert(!pin_vault_unlock(&pin, &result) && result.state == PIN_VERIFY_MATCH);
         assert(!pin_vault_copy_key(&first, NULL) && !memcmp(first.bytes, derived.data, 32));
@@ -982,14 +991,19 @@ static void test_pin_rewrap(const ctap_ui *ui)
         vault_item_key original, reopened;
         uint8_t token[32];
         assert(!pin_vault_copy_key(&original, NULL));
-        const unsigned opens = host_bank_opens;
+        const unsigned opens = host_bank_opens, reads = host_pin_migration_reads;
         assert(!pin_v2_set_or_change(ui, "1111", "2222"));
         assert(!pin_v2_set_or_change(ui, "2222", "1111"));
         assert(host_bank_opens == opens);
         assert(!pin_v2_get_token(ui, "1111", 2, "github.com", token));
         assert(!pin_vault_copy_key(&reopened, NULL) && !memcmp(&original, &reopened, sizeof(original)));
-        assert(pin_change_record_exists(PIN_CHANGE_RECORD_OLD) == STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND);
-        assert(pin_change_record_exists(PIN_CHANGE_RECORD_NEW) == STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND);
+        pin_vault_status status;
+        assert(!pin_vault_get_status(&status) && !status.change_pending);
+        fido_ppuat_data ppuat;
+        assert(fido_read_ppuat(false, &ppuat) == STEADKEY_ERR_FIDO_PPUAT_NOT_FOUND);
+        assert(host_pin_migration_reads == reads);
+        assert(vault_item_exists("state/pinchgold") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
+        assert(vault_item_exists("state/pinchgnew") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
         assert(pin_check_find_unique(&after) == STEADKEY_OK && after.area == before.area);
         assert(vault_item_exists(path) == STEADKEY_OK);
         for (record_banked_group group = 0; group < RECORD_BANK_GROUP_COUNT; ++group) {
@@ -1613,7 +1627,6 @@ static void run_ctap_ppuat_test(void)
         assert(login_check_index_sizes('a') == STEADKEY_ERR_RECORD_FORMAT_INVALID);
         assert(!pin_v2_set_or_change(&usb, "1111", "2222"));
         assert(!pin_v2_set_or_change(&usb, "2222", "1111"));
-        assert(pin_vault_resume_change() == STEADKEY_OK);
         assert(vault_delete_item(path) == STEADKEY_OK);
     }
     const pin_retry_state old_retry = {.failure_count = 1};
@@ -1623,7 +1636,6 @@ static void run_ctap_ppuat_test(void)
     /* Retry cleanup failed before publication. The old PIN still authorizes a retry. */
     assert(unsetenv("STEADKEY_TEST_FAIL_ERASE") == 0);
     assert(!pin_v2_set_or_change(&usb, "1111", "2222"));
-    assert(!pin_vault_resume_change() && !pin_vault_resume_change());
     pin_retry_state stale_retry;
     assert(pin_retry_find_unique(&stale_retry) == STEADKEY_ERR_PIN_RETRY_RECORD_NOT_FOUND);
     ctap_new_session();
@@ -2049,7 +2061,9 @@ int main(int argc, char **argv)
         ctap_new_session();
         ctap_pin_cache cache = {.generation = 1};
         ctap_ui usb = usb_ui(&cache);
+        const unsigned reads = host_pin_migration_reads;
         assert(!pin_v2_set_or_change(&usb, NULL, "1111"));
+        assert(host_pin_migration_reads == reads);
         test_pin_states();
         uint8_t token[32];
         assert(!pin_v2_get_token(&usb, "1111", 2, "github.com", token));

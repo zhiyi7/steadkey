@@ -964,11 +964,7 @@ steadkey_result fido_read_ppuat(bool allow_create, fido_ppuat_data *out)
 {
     if (!out) return STEADKEY_ERR_INVALID_ARGUMENT;
     if (allow_create && !pin_vault_is_unlocked()) return STEADKEY_ERR_ACCESS_DENIED;
-    const steadkey_result old = pin_change_record_exists(PIN_CHANGE_RECORD_OLD);
-    const steadkey_result next = pin_change_record_exists(PIN_CHANGE_RECORD_NEW);
-    if (old == STEADKEY_OK || next == STEADKEY_OK) return STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS;
-    if (old != STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND) return old;
-    if (next != STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND) return next;
+    if (pin_vault_migration_pending()) return STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS;
     pin_check_record check;
     uint8_t binding[32];
     steadkey_result rc = pin_check_find_unique(&check);

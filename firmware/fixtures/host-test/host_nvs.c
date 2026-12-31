@@ -13,7 +13,7 @@ static const char *const bond_names[] = {NULL, "bond_settings", "nvs_nimble", "n
 static struct { char logical[16], directory[48]; } vault_names[MAX_VAULT_NAMESPACES];
 static unsigned vault_name_count;
 /* Every read, write, enumeration and migration opens a bank namespace first. */
-unsigned host_bank_opens;
+unsigned host_bank_opens, host_pin_migration_reads;
 static bool bond_storage_ready;
 static bool mismatch_after_write;
 
@@ -151,6 +151,7 @@ static esp_err_t get(nvs_handle_t handle, const char *key, char type, void *outp
 {
     char file[96];
     path(file, handle, key);
+    if (!strcmp(key, "pinchgold") || !strcmp(key, "pinchgnew")) ++host_pin_migration_reads;
     const char *fail_read = getenv("STEADKEY_TEST_FAIL_READ");
     if (fail_read && !strcmp(file, fail_read)) return ESP_FAIL;
     FILE *stream = fopen(file, "rb");

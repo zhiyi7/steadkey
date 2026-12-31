@@ -28,7 +28,7 @@ static struct row {
     uint8_t data[600];
     vault_item_key key;
 } rows[24];
-static unsigned listings, inventories;
+static unsigned listings, inventories, migration_reads;
 static const char *fail_delete;
 static int fail_new;
 static const char *fail_write;
@@ -46,6 +46,7 @@ static struct row *lookup(const char *path)
 
 steadkey_result vault_item_exists(const char *path)
 {
+    if (!strcmp(path, "state/oathchgold") || !strcmp(path, "state/oathchgnew")) ++migration_reads;
     return lookup(path) ? STEADKEY_OK : STEADKEY_ERR_VAULT_ITEM_NOT_FOUND;
 }
 
@@ -61,6 +62,7 @@ steadkey_result vault_delete_item(const char *path)
 steadkey_result vault_read_item(const char *path, const vault_item_key *key, uint8_t *plain, size_t size, size_t *length)
 {
     if (path[1] == '/') ++business_io;
+    if (!strcmp(path, "state/oathchgold") || !strcmp(path, "state/oathchgnew")) ++migration_reads;
     if (!strcmp(path, "state/oath_check") || !strcmp(path, "state_b/oath_key_b")) ++state_reads;
     if (fault_path && !strcmp(path, fault_path)) {
         fault_path = NULL;
@@ -472,9 +474,12 @@ static void web_write_then_usb_touch(void)
     damaged->key.bytes[0] ^= 1;
     const uint8_t password_key[16] = {0x11};
     listings = inventories = business_io = 0;
+    const unsigned reads = migration_reads;
     assert(!oath_set_access(false, password_key));
+    assert(!oath_access(NULL, NULL, NULL) && !oath_prepare_session());
     assert(!oath_set_access(true, NULL));
     assert(!listings && !inventories && !business_io);
+    assert(migration_reads == reads);
     assert(!lookup("state/oathchgold") && !lookup("state/oathchgnew"));
     uint32_t count;
     assert(totp_count('a', &count) == STEADKEY_OK && count == 17);

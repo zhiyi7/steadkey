@@ -123,6 +123,9 @@ async def run(args, pin, password):
     try:
         async with management_session(buttons, pin, args.peer) as (board, peer):
             check(peer.lower() == args.peer.lower(), "BLE connection did not use the designated existing peer")
+            # An isolated fixture can fault legacy migration reads after startup.
+            hello = await board.private_plain("device.hello", {})
+            check(hello.get(3) == 0, "PIN migration must be complete before normal OATH access")
             capacity = (await board.management_call(20))[24]
             with usb_session(reader, args.serial) as usb:
                 # Both applets must expose the same OATH salt. Compare PBKDF2
@@ -147,6 +150,8 @@ async def run(args, pin, password):
                     check(board.oath_id == original, "OATH identity changed on repeated single-copy unlock")
                     await web_find(board, capacity, "Migration")
                     await board.close_totp_view()
+                    check((await board.private_plain("device.hello", {})).get(3) == 0,
+                          "Repeated unlock unexpectedly entered migration")
                     print("PASS PIN and independent USB/Web OATH unlock and RFC code on dual-copy fixture")
                     return
                 if args.damaged_fixture:

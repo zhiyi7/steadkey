@@ -17,6 +17,11 @@ enum {
     SHORT_COOLDOWN_MS = 30000, LONG_COOLDOWN_MS = 180000, RESET_WINDOW_MS = 1800000
 };
 
+/* Only startup recovery reads the legacy migration records. */
+static bool migration_pending;
+
+bool pin_vault_migration_pending(void) { return migration_pending; }
+
 static struct {
     pin_check_record check;
     uint8_t failures;
@@ -214,12 +219,7 @@ steadkey_result pin_vault_copy_key(vault_item_key *out, vault_item_area *area)
 steadkey_result pin_vault_get_status(pin_vault_status *out)
 {
     if (!out) return STEADKEY_ERR_INVALID_ARGUMENT;
-    pin_vault_status status = {.retries_remaining = RETRY_LIMIT};
-    const steadkey_result old = pin_change_record_exists(PIN_CHANGE_RECORD_OLD);
-    const steadkey_result next = pin_change_record_exists(PIN_CHANGE_RECORD_NEW);
-    if (old != STEADKEY_OK && old != STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND) return old;
-    if (next != STEADKEY_OK && next != STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND) return next;
-    status.change_pending = old == STEADKEY_OK || next == STEADKEY_OK;
+    pin_vault_status status = {.retries_remaining = RETRY_LIMIT, .change_pending = migration_pending};
 
     pin_check_record check;
     steadkey_result rc = pin_check_find_unique(&check);
@@ -251,10 +251,9 @@ static void open_session(vault_item_area area, const vault_item_key *key)
 steadkey_result pin_vault_unlock(const pin_input_material *material, pin_verify_result *out)
 {
     if (!material || !out) return STEADKEY_ERR_INVALID_ARGUMENT;
-    steadkey_result rc = pin_vault_resume_change();
-    if (rc != STEADKEY_OK) return STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS;
+    if (migration_pending) return STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS;
     pin_check_record check;
-    rc = pin_check_find_unique(&check);
+    steadkey_result rc = pin_check_find_unique(&check);
     if (rc == STEADKEY_ERR_PIN_CHECK_RECORD_NOT_FOUND) {
         *out = (pin_verify_result){PIN_VERIFY_UNSET, RETRY_LIMIT, 0};
         return STEADKEY_OK;
@@ -343,13 +342,13 @@ static steadkey_result require_empty(void);
 steadkey_result pin_vault_set_initial(const uint8_t padded_pin[64])
 {
     if (!padded_pin) return STEADKEY_ERR_INVALID_ARGUMENT;
+    if (migration_pending) return STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS;
     pin_check_record check;
     steadkey_result rc = pin_check_find_unique(&check);
     if (rc != STEADKEY_ERR_PIN_CHECK_RECORD_NOT_FOUND)
         return rc == STEADKEY_OK ? STEADKEY_ERR_ALREADY_EXISTS : rc;
-    rc = pin_vault_resume_change();
     vault_item_key wrap = {0}, dek = {0};
-    if (!rc) rc = require_empty();
+    rc = require_empty();
     if (!rc) rc = prepare_check(padded_pin, VAULT_AREA_PRIMARY, &check, &wrap);
     if (!rc) rc = commit_pin(&check, KEY_INITIAL, &wrap, &dek);
     mbedtls_platform_zeroize(&wrap, sizeof(wrap));
@@ -437,6 +436,7 @@ steadkey_result pin_vault_resume_change(void)
         }
     }
 done:
+    migration_pending = rc != STEADKEY_OK;
     mbedtls_platform_zeroize(&old, sizeof(old));
     mbedtls_platform_zeroize(&next, sizeof(next));
     return rc;
@@ -445,11 +445,10 @@ done:
 steadkey_result pin_vault_change(const pin_input_material *old_pin, const uint8_t padded_new_pin[64])
 {
     if (!old_pin || !padded_new_pin) return STEADKEY_ERR_INVALID_ARGUMENT;
-    steadkey_result rc = pin_vault_resume_change();
-    if (rc != STEADKEY_OK) return STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS;
+    if (migration_pending) return STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS;
 
     pin_check_record current, next;
-    rc = pin_check_find_unique(&current);
+    steadkey_result rc = pin_check_find_unique(&current);
     if (rc != STEADKEY_OK) return rc;
     vault_item_key dek = {0}, wrap = {0}, next_wrap = {0};
     pin_verify_result result;
@@ -512,6 +511,7 @@ steadkey_result pin_vault_clear(void)
     if (rc != STEADKEY_OK && rc != STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND) return rc;
     rc = pin_change_record_delete(PIN_CHANGE_RECORD_OLD);
     if (rc != STEADKEY_OK && rc != STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND) return rc;
+    migration_pending = false;
     rc = pin_retry_delete();
     if (rc != STEADKEY_OK && rc != STEADKEY_ERR_PIN_RETRY_RECORD_NOT_FOUND) return rc;
     rc = pin_check_delete();

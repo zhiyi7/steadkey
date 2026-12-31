@@ -226,21 +226,15 @@ static const char *change_path(pin_change_record_role role)
     }
 }
 
-steadkey_result pin_change_record_exists(pin_change_record_role role)
-{
-    const char *path = change_path(role);
-    if (!path) return STEADKEY_ERR_INVALID_ARGUMENT;
-    const steadkey_result rc = vault_item_exists(path);
-    return rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND ? STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND : rc;
-}
-
 steadkey_result pin_change_record_create(pin_change_record_role role, const pin_change_record *data)
 {
     if (!data || !valid_area(data->source_area) ||
         (role == PIN_CHANGE_RECORD_NEW && !pin_check_record_valid(&data->prepared_check)))
         return STEADKEY_ERR_INVALID_ARGUMENT;
-    const steadkey_result rc = pin_change_record_exists(role);
-    if (rc != STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND)
+    const char *path = change_path(role);
+    if (!path) return STEADKEY_ERR_INVALID_ARGUMENT;
+    const steadkey_result rc = vault_item_exists(path);
+    if (rc != STEADKEY_ERR_VAULT_ITEM_NOT_FOUND)
         return rc == STEADKEY_OK ? STEADKEY_ERR_ALREADY_EXISTS : rc;
 
     const bool is_new = role == PIN_CHANGE_RECORD_NEW;
@@ -248,7 +242,7 @@ steadkey_result pin_change_record_create(pin_change_record_role role, const pin_
     encode_change(wire, (uint8_t)role, data->source_area, &data->change_id,
         data->check_binding, &data->data_key);
     if (is_new) pin_encode_check(&data->prepared_check, wire + OLD_WIRE_SIZE);
-    const steadkey_result stored = write_state(change_path(role), wire, is_new ? NEW_WIRE_SIZE : OLD_WIRE_SIZE);
+    const steadkey_result stored = write_state(path, wire, is_new ? NEW_WIRE_SIZE : OLD_WIRE_SIZE);
     mbedtls_platform_zeroize(wire, sizeof(wire));
     return stored;
 }

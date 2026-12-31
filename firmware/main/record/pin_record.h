@@ -34,7 +34,6 @@ typedef struct {
 void pin_encode_check(const pin_check_record *check, uint8_t wire[3 + CHECK_SIZE]);
 bool pin_check_record_valid(const pin_check_record *check);
 steadkey_result pin_check_record_binding(const pin_check_record *check, uint8_t digest[32]);
-steadkey_result pin_change_record_exists(pin_change_record_role role);
 steadkey_result pin_change_record_create(pin_change_record_role role, const pin_change_record *data);
 steadkey_result pin_check_find_unique(pin_check_record *out);
 /* Caller must clear the operation-local key when finished. */
