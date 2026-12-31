@@ -39,7 +39,7 @@ class LiveSafetyCliTests(unittest.TestCase):
         target = ["--peer", "test", "--manual"]
         invalid = [[], ["--all"], ["--manual"], ["--peer", "test"],
                    [*target, "--pair"], [*target, "--initialize-pin"]]
-        for group in ("capacity", "note-count", "note-performance", "endurance"):
+        for group in ("capacity", "note-count", "note-performance", "endurance", "damaged-pin-source"):
             invalid.extend(([*target, "--only", group], [*target, "--all", "--only", group]))
         for args in invalid:
             with self.subTest(args=args), patch.object(sys, "argv", ["items", *args]), \

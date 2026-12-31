@@ -503,6 +503,18 @@ async def note_performance(board, run_id):
 async def run(port, pin, pair, full, only=None, peer_id=None, initialize_pin=False, *, quiet=False, manual=False):
     buttons = ble.create_buttons(port, quiet=quiet, manual=manual)
     try:
+        if only == "damaged-pin-source":
+            # Run on an isolated fixture with one pre-damaged main PIN record.
+            # Never expose a corruption primitive in the management protocol.
+            async with management_session(buttons, pin, peer_id) as (board, peer):
+                verify(peer.lower() == peer_id.lower(), "Expected the designated damaged fixture")
+                await ble.expect(STATUS_CODE["corrupt"],
+                                 board.set_or_change_pin(ble.ROTATED_PIN, old_pin=pin, management=True))
+                await board.management_call(1)
+            async with management_session(buttons, pin, peer_id) as (board, _):
+                await board.management_call(1)
+            print("PASS damaged source rejects PIN rotation and permits a fresh login with the old PIN")
+            return
         await reset_main(buttons)
         if pair:
             # A cleared board has no NimBLE bond. On macOS Core Bluetooth
@@ -594,8 +606,8 @@ def main():
     parser.add_argument("--initialize-pin", action="store_true", help="only for an authorized blank fixture: set the supplied PIN")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--full", "--all", action="store_true", help="bounded CRUD and single-note size boundary only")
-    mode.add_argument("--only", choices=("capacity", "note-count", "note-performance", "endurance"),
-                      help="explicit stress case, never included in --all")
+    mode.add_argument("--only", choices=("capacity", "note-count", "note-performance", "endurance", "damaged-pin-source"),
+                      help="isolated stress case or PIN change on a pre-damaged fixture, never included in --all")
     parser.add_argument("--disposable-fixture", action="store_true", help="confirm the named fixture is disposable")
     parser.add_argument("--quiet", action="store_true", help="do not wait for UART logs (for quiet/production firmware)")
     parser.add_argument("--manual", action="store_true", help="prompt for manual BOOT/RESET presses without CH340 serial control")
@@ -606,6 +618,8 @@ def main():
         parser.error("--pair and --initialize-pin require --disposable-fixture")
     if args.only and (not args.disposable_fixture or args.pair or args.initialize_pin):
         parser.error("--only requires --peer and --disposable-fixture on an already paired and PIN-configured board")
+    if args.only == "damaged-pin-source" and args.pin != DEFAULT_PIN.decode():
+        parser.error("the damaged fixture requires the isolated test PIN")
     if not args.pin.isascii() or not 4 <= len(args.pin) <= 63:
         parser.error("--pin must be an ASCII PIN of length 4..63")
     asyncio.run(asyncio.wait_for(

@@ -10,6 +10,7 @@ void platform_private_link_unlock(void) {}
 #include "hal/crypto_backend.h"
 #include "hal/curve25519.h"
 #include "hal/random.h"
+#include "hal/vault_storage_private.h"
 #include "usecase/settings.h"
 #include "usecase/fido.h"
 #include "usecase/piv.h"
@@ -824,6 +825,56 @@ static void test_fido_reset_guards(const ctap_ui *usb)
     puts("PASS USB CTAP FIDO Reset guarded by real Login, Card, Note and Shortcut records");
 }
 
+static void test_pin_move_preflight(const ctap_ui *ui)
+{
+    static const char *const paths[] = {
+        "a/" STEADKEY_RECORD_NS_PASSKEY "/preflight000001",
+        "a/" STEADKEY_RECORD_NS_PASSKEY_META "/preflight000001",
+        "a/" STEADKEY_RECORD_NS_LOGIN "/preflight000001",
+        "a/" STEADKEY_RECORD_NS_CARD "/preflight000001",
+        "a/" STEADKEY_RECORD_NS_NOTE "/preflight000001",
+        "a/" STEADKEY_RECORD_NS_SHORTCUT "/preflight000001",
+        "a/" STEADKEY_RECORD_NS_LOGIN_INDEX_WEB "/test.invalid",
+        "a/" STEADKEY_RECORD_NS_LOGIN_INDEX_ANDROID "/test.invalid",
+        "a/" STEADKEY_RECORD_NS_LOGIN_INDEX_IOS "/test.invalid",
+    };
+    _Static_assert(sizeof(paths) / sizeof(*paths) == RECORD_BANK_GROUP_COUNT, "cover each PIN group");
+    const vault_item_key wrong = {.bytes = {1}};
+    const uint8_t body[] = {1}, proof[PASSKEY_RECORD_PROOF_BYTES] = {2};
+    pin_check_record before, after;
+    assert(pin_check_find_unique(&before) == STEADKEY_OK && before.area == VAULT_AREA_PRIMARY);
+    for (size_t i = 0; i <= RECORD_BANK_GROUP_COUNT; ++i) {
+        const bool bad_proof = i == RECORD_BANK_GROUP_COUNT;
+        const char *path = paths[bad_proof ? 0 : i];
+        assert(vault_item_exists(path) == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
+        if (i == 0 || bad_proof) {
+            /* Exercise both halves independently. A valid proof alone cannot
+             * establish that the PIN-protected body is readable. */
+            vault_item_key proof_key;
+            record_banked_access access;
+            assert(record_passkey_proof_key(&proof_key) == STEADKEY_OK);
+            assert(steadkey_item_access_open(RECORD_BANK_PASSKEY, &access) == STEADKEY_OK);
+            assert(vault_write_item_with_proof(path, bad_proof ? &access.body : &wrong, body, sizeof(body),
+                bad_proof ? &wrong : &proof_key, proof, sizeof(proof)) == STEADKEY_OK);
+            record_banked_access_close(&access);
+            mbedtls_platform_zeroize(&proof_key, sizeof(proof_key));
+        } else {
+            assert(vault_write_item(path, &wrong, body, sizeof(body)) == STEADKEY_OK);
+        }
+        assert(pin_v2_set_or_change(ui, "1111", "2222") == 0x7f);
+        assert(pin_change_record_exists(PIN_CHANGE_RECORD_OLD) == STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND);
+        assert(pin_change_record_exists(PIN_CHANGE_RECORD_NEW) == STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND);
+        assert(pin_check_find_unique(&after) == STEADKEY_OK && after.area == before.area);
+        assert(vault_item_exists(path) == STEADKEY_OK);
+        for (record_banked_group group = 0; group < RECORD_BANK_GROUP_COUNT; ++group) {
+            uint32_t count;
+            assert(record_banked_count(group, 'b', &count) == STEADKEY_OK && !count);
+        }
+        assert(vault_delete_item(path) == STEADKEY_OK);
+    }
+    puts("PASS PIN preflight rejects damage in every banked group before publishing or moving records");
+}
+
 static void test_resident_rp_prefix(void)
 {
     /* Different RPs with a real SHA-256 prefix collision. An unrelated record
@@ -1426,6 +1477,7 @@ static void run_ctap_ppuat_test(void)
     assert(assert_with_id(&usb, "1111", "nr.example", NULL, 0, false, false, NULL, NULL) == 0x2e);
 
     /* 7. PIN change invalidates old PPUAT immediately and fails closed until RO metadata is re-synced on new bank. */
+    test_pin_move_preflight(&usb);
     {
         const char *path = STEADKEY_RECORD_AREA_A_PREFIX STEADKEY_RECORD_NS_LOGIN_INDEX_WEB "/example.com";
         const vault_item_key key = {.bytes = {1}};

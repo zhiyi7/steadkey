@@ -83,6 +83,65 @@ steadkey_result record_banked_count(record_banked_group group, char area, uint32
     return vault_count_namespace(path, count);
 }
 
+/* Both preflight and migration must authenticate the same bytes, including
+ * the separately sealed proof on resident credentials. */
+static steadkey_result load_source(const char *path, const vault_item_key *key,
+    const vault_item_key *proof_key, size_t limit, uint8_t **data, size_t *length,
+    uint8_t proof[PASSKEY_RECORD_PROOF_BYTES])
+{
+    if (!proof_key) return vault_load_item(path, key, limit, data, length);
+    *data = malloc(limit);
+    if (!*data) return STEADKEY_ERR_NO_MEMORY;
+    return vault_read_item_with_proof(path, key, *data, limit, length, proof_key, proof, PASSKEY_RECORD_PROOF_BYTES);
+}
+
+static void release_source(uint8_t *data, size_t size, uint8_t proof[PASSKEY_RECORD_PROOF_BYTES])
+{
+    mbedtls_platform_zeroize(proof, PASSKEY_RECORD_PROOF_BYTES);
+    if (data) { mbedtls_platform_zeroize(data, size); free(data); }
+}
+
+steadkey_result record_check_move_source(const char *group, char source, const vault_item_key *key,
+    const vault_item_key *proof_key, size_t limit, record_move_validator validate)
+{
+    if (!group || !key || !limit || (source != 'a' && source != 'b')) return STEADKEY_ERR_INVALID_ARGUMENT;
+    char ns[VAULT_ITEM_NAME_BYTES + 1], path[2 * VAULT_ITEM_NAME_BYTES + 2];
+    record_banked_namespace(ns, source, group);
+    vault_namespace_cursor cursor = {0};
+    for (;;) {
+        vault_item_filename name;
+        steadkey_result rc = record_next_filename(ns, &cursor, &name);
+        if (rc == STEADKEY_CURSOR_END) return STEADKEY_OK;
+        if (rc != STEADKEY_OK) return rc;
+        const char *end = memchr(name.text, 0, sizeof(name.text));
+        if (!end || end == name.text) return STEADKEY_ERR_VAULT_NAMESPACE_ENTRY_NAME_INVALID;
+        record_banked_item_path(path, source, group, (const uint8_t *)name.text, end - name.text);
+        uint8_t proof[PASSKEY_RECORD_PROOF_BYTES], *data = NULL;
+        size_t length = 0;
+        rc = load_source(path, key, proof_key, limit, &data, &length, proof);
+        if (rc == STEADKEY_OK && validate) rc = validate(&name, data, length);
+        release_source(data, proof_key ? limit : length, proof);
+        if (record_is_damaged(rc)) return STEADKEY_ERR_DATA_CORRUPT;
+        if (rc != STEADKEY_OK) return rc;
+    }
+}
+
+steadkey_result record_banked_check_move_sources(char source, const vault_item_key *pin_key)
+{
+    for (record_banked_group group = 0; group < RECORD_BANK_GROUP_COUNT; ++group) {
+        vault_item_key key = {0}, proof = {0};
+        const bool with_proof = group == RECORD_BANK_PASSKEY;
+        steadkey_result rc = record_banked_key(group, pin_key, &key);
+        if (rc == STEADKEY_OK && with_proof) rc = record_passkey_proof_key(&proof);
+        if (rc == STEADKEY_OK) rc = record_check_move_source(groups[group], source, &key,
+            with_proof ? &proof : NULL, limits[group], NULL);
+        mbedtls_platform_zeroize(&key, sizeof(key));
+        mbedtls_platform_zeroize(&proof, sizeof(proof));
+        if (rc != STEADKEY_OK) return rc;
+    }
+    return STEADKEY_OK;
+}
+
 static steadkey_result move_one(const char *group, char source, char target,
     const vault_item_key *old_key, const vault_item_key *new_key, const vault_item_key *proof_key,
     size_t limit, vault_item_filename name)
@@ -96,14 +155,7 @@ static steadkey_result move_one(const char *group, char source, char target,
     const bool with_proof = proof_key != NULL;
     uint8_t proof[PASSKEY_RECORD_PROOF_BYTES], *data = NULL;
     size_t length = 0, actual = 0;
-    steadkey_result rc;
-    if (with_proof) {
-        data = malloc(limit);
-        if (!data) return STEADKEY_ERR_NO_MEMORY;
-        rc = vault_read_item_with_proof(from, old_key, data, limit, &length, proof_key, proof, sizeof(proof));
-    } else {
-        rc = vault_load_item(from, old_key, limit, &data, &length);
-    }
+    steadkey_result rc = load_source(from, old_key, proof_key, limit, &data, &length, proof);
     if (rc == STEADKEY_OK) {
         rc = vault_item_exists(to);
         if (rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) {
@@ -126,10 +178,11 @@ static steadkey_result move_one(const char *group, char source, char target,
                 rc = STEADKEY_ERR_RECORD_BINDING_MISMATCH;
             mbedtls_platform_zeroize(expected, sizeof(expected));
             mbedtls_platform_zeroize(actual_hash, sizeof(actual_hash));
+            mbedtls_platform_zeroize(other_proof, sizeof(other_proof));
         }
     }
     if (rc == STEADKEY_OK) rc = vault_delete_item(from);
-    if (data) { mbedtls_platform_zeroize(data, with_proof ? limit : length); free(data); }
+    release_source(data, with_proof ? limit : length, proof);
     return rc;
 }
 

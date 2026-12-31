@@ -459,9 +459,15 @@ steadkey_result pin_vault_change(const pin_input_material *old_pin, const uint8_
         rc = record_banked_count(group, bank_name(target), &count);
         if (rc == STEADKEY_OK && count) rc = STEADKEY_ERR_NAMESPACE_NOT_EMPTY;
     }
-    /* Earlier versions wrote unbounded index buckets. Reject incompatible
-     * sizes before publishing either change record or moving any data. */
-    if (rc == STEADKEY_OK) rc = login_check_index_sizes(bank_name(current.area));
+    /* Reject legacy oversized index buckets before decrypting the vault. */
+    if (rc == STEADKEY_OK) {
+        rc = login_check_index_sizes(bank_name(current.area));
+        if (rc == STEADKEY_ERR_RECORD_FORMAT_INVALID || rc == STEADKEY_ERR_VAULT_ENVELOPE_FORMAT_INVALID)
+            rc = STEADKEY_ERR_DATA_CORRUPT;
+    }
+    /* Complete the read-only scan of every group before publishing either
+     * change record. A later group must never strand earlier ones. */
+    if (rc == STEADKEY_OK) rc = record_banked_check_move_sources(bank_name(current.area), &old_key);
     if (rc == STEADKEY_OK) {
         vault_operation_id id;
         if (random_bytes(id.bytes, sizeof(id.bytes)) != STEADKEY_OK) rc = STEADKEY_ERR_RANDOM_GENERATION_FAILED;

@@ -159,6 +159,8 @@ static uint8_t pin_with_secret(const ctap_wire_pin_request *request, const uint8
         case STEADKEY_ERR_PIN_POLICY_VIOLATION: return STEADKEY_CTAP_STATUS_PIN_POLICY_VIOLATION;
         case STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS:
             return for_management ? STEADKEY_PRIVATE_STATUS_ROTATIONPENDING : STEADKEY_CTAP_STATUS_OTHER;
+        case STEADKEY_ERR_DATA_CORRUPT:
+            return for_management ? STEADKEY_PRIVATE_STATUS_CORRUPT : STEADKEY_CTAP_STATUS_OTHER;
         default: return STEADKEY_CTAP_STATUS_OTHER;
     }
 }

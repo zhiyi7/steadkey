@@ -86,24 +86,26 @@ static void encode(totp_wire_record *wire, const totp_item_data *data,
     wire->length = n;
 }
 
-static steadkey_result read_wire(const vault_record_context *storage, const vault_entry_id *id,
-    totp_wire_record *wire)
+static steadkey_result validate_wire(const vault_entry_id *id, const uint8_t *p, size_t length)
 {
-    char path[GROUP_LEN + 1 + VAULT_ITEM_NAME_BYTES + 1];
-    path_name(storage->area, id, path);
-    const steadkey_result rc = vault_read_item(path, storage->record_key,
-        wire->bytes, sizeof(wire->bytes), &wire->length);
-    if (rc != STEADKEY_OK) return rc == STEADKEY_ERR_BUFFER_TOO_SMALL ? STEADKEY_ERR_RECORD_FORMAT_INVALID :
-        rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND ? STEADKEY_ERR_RECORD_NOT_FOUND : rc;
-    const uint8_t *p = wire->bytes;
-    if (wire->length < HEADER_LEN || p[0] != 1 || !p[1] || p[2] > TOTP_SEED_MAX ||
+    if (length < HEADER_LEN || p[0] != 1 || !p[1] || p[2] > TOTP_SEED_MAX ||
         p[3] > TOTP_LABEL_MAX || p[4] > TOTP_ISSUER_MAX || p[7] > 1 ||
-        wire->length != HEADER_LEN + (size_t)p[1] + p[2] + p[3] + p[4])
+        length != HEADER_LEN + (size_t)p[1] + p[2] + p[3] + p[4])
         return STEADKEY_ERR_RECORD_FORMAT_INVALID;
     char prefix[PREFIX_LEN + 1];
     const steadkey_result hashed = name_prefix(p + HEADER_LEN, p[1], prefix);
     if (hashed != STEADKEY_OK) return hashed;
     return memcmp(prefix, id->bytes, PREFIX_LEN) ? STEADKEY_ERR_RECORD_BINDING_MISMATCH : STEADKEY_OK;
+}
+
+static steadkey_result read_wire(const vault_record_context *storage, const vault_entry_id *id,
+    totp_wire_record *wire)
+{
+    char path[GROUP_LEN + 1 + VAULT_ITEM_NAME_BYTES + 1];
+    path_name(storage->area, id, path);
+    const steadkey_result rc = record_read_payload(path, storage->record_key,
+        wire->bytes, sizeof(wire->bytes), &wire->length);
+    return rc == STEADKEY_OK ? validate_wire(id, wire->bytes, wire->length) : rc;
 }
 
 static void decode_item(const totp_wire_record *wire, totp_item_data *out)
@@ -351,22 +353,16 @@ steadkey_result totp_count(char area, uint32_t *count)
     return vault_count_namespace(group, count);
 }
 
+static steadkey_result validate_move_source(const vault_item_filename *name, const uint8_t *data, size_t length)
+{
+    vault_entry_id id;
+    const steadkey_result rc = filename_id(name, &id);
+    return rc == STEADKEY_OK ? validate_wire(&id, data, length) : rc;
+}
+
 steadkey_result totp_check_move_source(char area, const vault_item_key *key)
 {
-    const vault_record_context storage = {.area = area, .record_key = key};
-    vault_item_cursor cursor = {0};
-    for (;;) {
-        vault_entry_id id;
-        steadkey_result rc = totp_find_many(&storage, &cursor, &id);
-        if (rc == STEADKEY_CURSOR_END) return STEADKEY_OK;
-        if (rc == STEADKEY_OK) {
-            totp_wire_record wire;
-            rc = read_wire(&storage, &id, &wire);
-            mbedtls_platform_zeroize(&wire, sizeof(wire));
-        }
-        if (record_is_damaged(rc)) return STEADKEY_ERR_DATA_CORRUPT;
-        if (rc != STEADKEY_OK) return rc;
-    }
+    return record_check_move_source(STEADKEY_RECORD_NS_TOTP, area, key, NULL, MAX_RECORD, validate_move_source);
 }
 
 steadkey_result totp_move_all(char source, char target, const vault_item_key *old_key, const vault_item_key *new_key)

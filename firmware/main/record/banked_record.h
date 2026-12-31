@@ -24,6 +24,8 @@ void record_banked_access_close(record_banked_access *access);
 steadkey_result record_banked_key(record_banked_group group, const vault_item_key *pin_key, vault_item_key *out);
 steadkey_result record_passkey_proof_key(vault_item_key *out);
 steadkey_result record_banked_count(record_banked_group group, char area, uint32_t *count);
+/* Authenticate all main PIN groups before publishing either change record. */
+steadkey_result record_banked_check_move_sources(char source, const vault_item_key *pin_key);
 /* Moves an entire group in bounded batches. Success means the source is empty.
  * A previously copied destination must match before the source is deleted. */
 steadkey_result record_banked_move_all(record_banked_group group, char source, char target,
@@ -31,6 +33,10 @@ steadkey_result record_banked_move_all(record_banked_group group, char source, c
 steadkey_result record_banked_delete_first(record_banked_group group, char area);
 
 /* Shared native copy-before-delete machinery; callers own area selection and keys. */
+typedef steadkey_result (*record_move_validator)(const vault_item_filename *name,
+    const uint8_t *data, size_t length);
+steadkey_result record_check_move_source(const char *group, char source, const vault_item_key *key,
+    const vault_item_key *proof_key, size_t limit, record_move_validator validate);
 steadkey_result record_move_all(const char *group, char source, char target,
     const vault_item_key *old_key, const vault_item_key *new_key, const vault_item_key *proof_key, size_t limit);
 steadkey_result record_group_delete_first(const char *group, char area);
