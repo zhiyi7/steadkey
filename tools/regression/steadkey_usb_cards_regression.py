@@ -196,7 +196,13 @@ def exercise_oath(connection):
     renamed = label + "-renamed"
     original_id = f"{TEST_ISSUER}:{label}".encode()
     new_id = f"{TEST_ISSUER}:{renamed}".encode()
-    require(not {original_id, new_id} & before, "Unexpected collision in test OATH account names")
+    # Two distinct names with the same seven-hex-digit filename hash prefix.
+    collision_labels = ("prefix-008596", "prefix-026555")
+    collision_ids = {f"{TEST_ISSUER}:{name}".encode() for name in collision_labels}
+    require(len({sha256(name).hexdigest()[:7] for name in collision_ids}) == 1,
+            "OATH prefix collision fixture is invalid")
+    test_ids = {original_id, new_id} | collision_ids
+    require(not test_ids & before, "Unexpected collision in test OATH account names")
     try:
         credential = oath.put_credential(CredentialData(
             label, OATH_TYPE.TOTP, HASH_ALGORITHM.SHA1, SEED, issuer=TEST_ISSUER, digits=8))
@@ -216,8 +222,18 @@ def exercise_oath(connection):
         reopened = {item.id: item for item in oath.list_credentials()}
         require(reopened.keys() == before | {new_id}, "OATH accounts changed after reopening")
         require(oath.calculate_code(reopened[new_id], 59).value == "94287082", "OATH key changed after reopening")
+        import hmac
+        for index, name in enumerate(collision_labels):
+            seed = SEED if index == 0 else SEED[::-1]
+            row = oath.put_credential(CredentialData(
+                name, OATH_TYPE.TOTP, HASH_ALGORITHM.SHA1, seed, issuer=TEST_ISSUER, digits=8))
+            digest = hmac.digest(seed, (59 // 30).to_bytes(8, "big"), "sha1")
+            offset = digest[-1] & 15
+            expected = f"{(int.from_bytes(digest[offset:offset+4], 'big') & 0x7fffffff) % (10**8):08d}"
+            require(oath.calculate_code(row, 59).value == expected, "OATH colliding prefix resolved incorrectly")
+        require(oath_ids(oath) == before | {new_id} | collision_ids, "OATH prefix collision list mismatch")
     finally:
-        # Reselect even after a partial failure; only our two synthetic names are eligible for removal.
+        # Reselect even after a partial failure; only our synthetic names are eligible for removal.
         try:
             oath = OathSession(connection)
             try:
@@ -227,7 +243,7 @@ def exercise_oath(connection):
                     raise
                 oath.validate(oath.derive_key(password))
                 present = oath_ids(oath)
-            for candidate in sorted(present & {original_id, new_id}):
+            for candidate in sorted(present & test_ids):
                 oath.delete_credential(candidate)
             require(oath_ids(oath) == before, "OATH accounts did not return to their baseline")
         except Exception as exc:

@@ -45,6 +45,8 @@ steadkey_result record_read_payload(const char *path, const vault_item_key *key,
  * Internal callers supply a valid namespace and non-NULL cursor/output. */
 steadkey_result record_next_filename(const char *namespace_path,
     vault_namespace_cursor *cursor, vault_item_filename *out);
+steadkey_result record_next_filename_filtered(const char *namespace_path, const char *prefix,
+    const char *suffix, vault_namespace_cursor *cursor, vault_item_filename *out);
 /* Ordinary 15-character IDs. Formats with extra rules call record_next_filename. */
 steadkey_result record_next_banked_id(char area, const char *group,
     vault_namespace_cursor *cursor, steadkey_result invalid_id, vault_entry_id *out);

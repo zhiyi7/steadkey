@@ -10,6 +10,8 @@ typedef struct {
     uint64_t revision;
     char namespace_path[VAULT_ITEM_NAME_BYTES + 1];
     vault_item_filename after;
+    vault_item_filename prefix, suffix;
+    uint32_t native_position; /* Opaque backend directory position. */
     vault_item_filename batch[VAULT_NAMESPACE_BATCH];
     uint8_t batch_at, batch_count;
 } vault_namespace_cursor;
@@ -36,6 +38,13 @@ steadkey_result vault_delete_item(const char *path);
  * contain fewer names than requested. Continue until STEADKEY_CURSOR_END. */
 steadkey_result vault_list_namespace(const char *namespace_path,
     vault_namespace_cursor *cursor, vault_item_filename *names, size_t limit, size_t *count);
+/* List one namespace, matching literal prefix*suffix. NULL or empty fragments
+ * are unrestricted. No recursion, and the wildcard may match zero bytes.
+ * Initialize the cursor to zero; changing namespace, filters or revision
+ * requires a fresh cursor. Only filenames are returned. */
+steadkey_result vault_list_namespace_filtered(const char *namespace_path, const char *prefix,
+    const char *suffix, vault_namespace_cursor *cursor, vault_item_filename *names,
+    size_t limit, size_t *count);
 steadkey_result vault_delete_namespace(const char *namespace_path);
 
 /* Factory erase only, under the board application gate. Erases the physical

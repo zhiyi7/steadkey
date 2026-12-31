@@ -119,9 +119,10 @@ steadkey_result vault_check_namespace_sizes(const char *ns, size_t limit)
     return STEADKEY_OK;
 }
 
-steadkey_result vault_list_namespace(const char *ns, vault_namespace_cursor *cursor,
-    vault_item_filename *names, size_t limit, size_t *count)
+steadkey_result vault_list_namespace_filtered(const char *ns, const char *prefix, const char *suffix,
+    vault_namespace_cursor *cursor, vault_item_filename *names, size_t limit, size_t *count)
 {
+    const size_t pre = prefix ? strlen(prefix) : 0, suf = suffix ? strlen(suffix) : 0;
     *count = 0;
     const size_t n = strlen(ns);
     while (*count < limit) {
@@ -130,6 +131,9 @@ steadkey_result vault_list_namespace(const char *ns, vault_namespace_cursor *cur
             const char *path = rows[i].path;
             if (strncmp(path, ns, n) || path[n] != '/') continue;
             const char *name = path + n + 1;
+            const size_t length = strlen(name);
+            if (length < pre + suf || (pre && memcmp(name, prefix, pre)) ||
+                (suf && memcmp(name + length - suf, suffix, suf))) continue;
             if (strcmp(name, cursor->after.text) > 0 && (!next || strcmp(name, next) < 0)) next = name;
         }
         if (!next) break;
@@ -137,6 +141,12 @@ steadkey_result vault_list_namespace(const char *ns, vault_namespace_cursor *cur
         cursor->after = names[(*count)++];
     }
     return *count ? STEADKEY_OK : STEADKEY_CURSOR_END;
+}
+
+steadkey_result vault_list_namespace(const char *ns, vault_namespace_cursor *cursor,
+    vault_item_filename *names, size_t limit, size_t *count)
+{
+    return vault_list_namespace_filtered(ns, NULL, NULL, cursor, names, limit, count);
 }
 
 steadkey_result vault_count_namespace(const char *ns, uint32_t *count)

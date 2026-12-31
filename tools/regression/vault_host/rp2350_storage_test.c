@@ -224,8 +224,65 @@ int main(void)
     assert(lfs_stat(&filesystem, "/vault/state", &info) == LFS_ERR_NOENT);
     check_separate_directories("state/pin_key_a", "state_b/pin_key_b", 207);
     check_separate_directories("state/oath_key_a", "state_b/oath_key_b", 146);
-    /* More than one 4 KiB metadata pair, with the directory open during removal. */
+    /* Multiple metadata pairs, including an uncommitted entry. */
     for (unsigned i = 0; i < 256; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "account%08u", i);
+        assert(raw_commit("b/totp", name, value, sizeof(value)) == STEADKEY_OK);
+    }
+    empty_file("b/totp", "account00000997"); /* Uncommitted entry must remain invisible. */
+    /* Prefix and suffix filtering over multiple metadata pairs and bounded
+     * batches. A changed filter or mutation must invalidate prefetched names. */
+    vault_namespace_cursor filtered = {0};
+    vault_item_filename batch[5];
+    unsigned matched = 0;
+    for (;;) {
+        const steadkey_result rc = vault_list_namespace_filtered("b/totp", "account00000", "7",
+            &filtered, batch, 5, &n);
+        if (rc == STEADKEY_CURSOR_END) break;
+        assert(rc == STEADKEY_OK && n && n <= 5);
+        for (size_t i = 0; i < n; ++i) {
+            char expected[16];
+            snprintf(expected, sizeof(expected), "account%08u", 7 + matched++ * 10);
+            assert(!strcmp(batch[i].text, expected));
+        }
+        assert(vault_list_namespace_filtered("b/totp", "account00000", "8", &filtered,
+            batch, 5, &n) == STEADKEY_ERR_STALE_CURSOR);
+    }
+    assert(matched == 25 && filtered.native_position != 0);
+    filtered = (vault_namespace_cursor){0};
+    assert(vault_list_namespace_filtered("b/totp", "missing", NULL, &filtered,
+        batch, 5, &n) == STEADKEY_CURSOR_END && !n);
+    filtered = (vault_namespace_cursor){0};
+    matched = 0;
+    for (;;) {
+        const steadkey_result rc = vault_list_namespace_filtered("b/totp", "account000001", NULL,
+            &filtered, batch, 5, &n);
+        if (rc == STEADKEY_CURSOR_END) break;
+        assert(rc == STEADKEY_OK && n && n <= 5);
+        for (size_t i = 0; i < n; ++i) {
+            char expected[16];
+            snprintf(expected, sizeof(expected), "account%08u", 100 + matched++);
+            assert(!strcmp(batch[i].text, expected));
+        }
+    }
+    assert(matched == 100);
+    filtered = (vault_namespace_cursor){0};
+    assert(vault_list_namespace_filtered("b/totp", NULL, "7", &filtered, batch, 5, &n) == STEADKEY_OK);
+    assert(vault_write_item("b/totp/account00000999", &key, value, sizeof(value)) == STEADKEY_OK);
+    assert(vault_list_namespace_filtered("b/totp", NULL, "7", &filtered,
+        batch, 5, &n) == STEADKEY_ERR_STALE_CURSOR);
+    assert(vault_list_namespace_filtered("b/totp", "a/", NULL, &(vault_namespace_cursor){0},
+        batch, 5, &n) == STEADKEY_ERR_INVALID_ARGUMENT);
+    for (unsigned i = 0; i < 256; ++i) {
+        char path[24];
+        snprintf(path, sizeof(path), "b/totp/account%08u", i);
+        assert(vault_delete_item(path) == STEADKEY_OK);
+    }
+    assert(vault_delete_item("b/totp/account00000999") == STEADKEY_OK);
+    assert(vault_delete_namespace("b/totp") == STEADKEY_OK);
+    /* More than one 4 KiB metadata pair, with the directory open during removal. */
+    for (unsigned i = 0; i < 256; ++i) {
         char name[16];
         snprintf(name, sizeof(name), "account%08u", i);
         empty_file("a/totp", name);

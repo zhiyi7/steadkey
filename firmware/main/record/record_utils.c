@@ -142,19 +142,25 @@ steadkey_result record_read_payload(const char *path, const vault_item_key *key,
     return rc;
 }
 
-steadkey_result record_next_filename(const char *namespace_path,
-    vault_namespace_cursor *cursor, vault_item_filename *out)
+steadkey_result record_next_filename_filtered(const char *namespace_path, const char *prefix,
+    const char *suffix, vault_namespace_cursor *cursor, vault_item_filename *out)
 {
     vault_namespace_cursor next = *cursor;
     vault_item_filename candidate;
     size_t count = 0;
-    const steadkey_result rc = vault_list_namespace(namespace_path, &next, &candidate, 1, &count);
+    const steadkey_result rc = vault_list_namespace_filtered(namespace_path, prefix, suffix, &next, &candidate, 1, &count);
     if (rc == STEADKEY_CURSOR_END) *cursor = next;
     if (rc != STEADKEY_OK) return rc;
     if (count != 1) return STEADKEY_ERR_BACKEND_ENUMERATION_RESULT_INVALID;
     *out = candidate;
     *cursor = next;
     return STEADKEY_OK;
+}
+
+steadkey_result record_next_filename(const char *namespace_path,
+    vault_namespace_cursor *cursor, vault_item_filename *out)
+{
+    return record_next_filename_filtered(namespace_path, NULL, NULL, cursor, out);
 }
 
 steadkey_result record_next_banked_id(char area, const char *group,

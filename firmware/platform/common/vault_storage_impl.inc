@@ -50,15 +50,27 @@ static void storage_changed(const char *ns)
     if (!++namespace_revision[i]) ++namespace_revision[i];
 }
 
+static bool valid_name_character(unsigned c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+}
+
 static bool valid_name(const char *name, size_t len)
 {
     if (!len || len > VAULT_ITEM_NAME_BYTES ||
         (name[0] == '.' && (len == 1 || (len == 2 && name[1] == '.')))) return false;
-    for (size_t i = 0; i < len; ++i) {
-        const unsigned c = (uint8_t)name[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) return false;
-    }
+    for (size_t i = 0; i < len; ++i)
+        if (!valid_name_character((uint8_t)name[i])) return false;
+    return true;
+}
+
+static bool valid_fragment(const char *text)
+{
+    const size_t len = strnlen(text, VAULT_ITEM_NAME_BYTES + 1);
+    if (len > VAULT_ITEM_NAME_BYTES) return false;
+    for (size_t i = 0; i < len; ++i)
+        if (!valid_name_character((uint8_t)text[i])) return false;
     return true;
 }
 
@@ -358,7 +370,8 @@ steadkey_result vault_delete_item(const char *path)
 }
 
 struct storage_page {
-    const char *after;
+    const char *after, *prefix, *suffix;
+    uint32_t native_position;
     vault_item_filename *names;
     size_t limit, count;
     const char *check_sizes_in;
@@ -381,6 +394,9 @@ static steadkey_result page_add(storage_page *page, const char *name)
         ++page->count;
         return STEADKEY_OK;
     }
+    const size_t pre = strlen(page->prefix), suf = strlen(page->suffix);
+    if (len < pre + suf || memcmp(name, page->prefix, pre) ||
+        memcmp(name + len - suf, page->suffix, suf)) return STEADKEY_OK;
     if (strcmp(name, page->after) <= 0) return STEADKEY_OK;
     if (page->count == page->limit && strcmp(name, page->names[page->limit - 1].text) > 0)
         return STEADKEY_OK;
@@ -396,31 +412,39 @@ static steadkey_result page_add(storage_page *page, const char *name)
     return STEADKEY_OK;
 }
 
-steadkey_result vault_list_namespace(const char *namespace_path, vault_namespace_cursor *cursor,
-    vault_item_filename *names, size_t limit, size_t *count)
+steadkey_result vault_list_namespace_filtered(const char *namespace_path, const char *prefix,
+    const char *suffix, vault_namespace_cursor *cursor, vault_item_filename *names, size_t limit, size_t *count)
 {
-    if (!valid_namespace(namespace_path) || !cursor || !names || !limit ||
-        limit > SIZE_MAX / sizeof(*names) || !count ||
+    if (!prefix) prefix = "";
+    if (!suffix) suffix = "";
+    if (!valid_namespace(namespace_path) || !valid_fragment(prefix) || !valid_fragment(suffix) ||
+        !cursor || !names || !limit || limit > SIZE_MAX / sizeof(*names) || !count ||
         cursor->after.text[VAULT_ITEM_NAME_BYTES] || cursor->namespace_path[VAULT_ITEM_NAME_BYTES] ||
+        cursor->prefix.text[VAULT_ITEM_NAME_BYTES] || cursor->suffix.text[VAULT_ITEM_NAME_BYTES] ||
         cursor->batch_count > VAULT_NAMESPACE_BATCH || cursor->batch_at > cursor->batch_count ||
-        (!cursor->revision && (cursor->namespace_path[0] || cursor->after.text[0] || cursor->batch_count)))
+        (!cursor->revision && (cursor->namespace_path[0] || cursor->after.text[0] ||
+            cursor->prefix.text[0] || cursor->suffix.text[0] || cursor->native_position || cursor->batch_count)))
         return STEADKEY_ERR_INVALID_ARGUMENT;
     *count = 0;
     if (cursor->revision && (cursor->revision != storage_revision(namespace_path) ||
-        strcmp(cursor->namespace_path, namespace_path))) return STEADKEY_ERR_STALE_CURSOR;
+        strcmp(cursor->namespace_path, namespace_path) || strcmp(cursor->prefix.text, prefix) ||
+        strcmp(cursor->suffix.text, suffix))) return STEADKEY_ERR_STALE_CURSOR;
     if (!cursor->batch_count) {
         if (cursor->revision && !cursor->after.text[0]) return STEADKEY_CURSOR_END;
         steadkey_result rc = raw_prepare(false);
         if (rc != STEADKEY_OK && rc != STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) return rc;
-        storage_page page = {.after = cursor->after.text,
-            .names = cursor->batch, .limit = VAULT_NAMESPACE_BATCH};
+        storage_page page = {.after = cursor->after.text, .prefix = prefix, .suffix = suffix,
+            .native_position = cursor->native_position, .names = cursor->batch, .limit = VAULT_NAMESPACE_BATCH};
         if (rc == STEADKEY_OK) rc = raw_list(namespace_path, &page);
         if (rc != STEADKEY_OK && rc != STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) return rc;
         cursor->batch_count = (uint8_t)page.count;
+        cursor->native_position = page.native_position;
     }
     if (!cursor->revision) {
         cursor->revision = storage_revision(namespace_path);
         memcpy(cursor->namespace_path, namespace_path, strlen(namespace_path) + 1);
+        memcpy(cursor->prefix.text, prefix, strlen(prefix) + 1);
+        memcpy(cursor->suffix.text, suffix, strlen(suffix) + 1);
     }
     size_t available = cursor->batch_count - cursor->batch_at;
     if (!available) return STEADKEY_CURSOR_END;
@@ -431,6 +455,12 @@ steadkey_result vault_list_namespace(const char *namespace_path, vault_namespace
     if (cursor->batch_count == VAULT_NAMESPACE_BATCH && cursor->batch_at == cursor->batch_count)
         cursor->batch_at = cursor->batch_count = 0;
     return STEADKEY_OK;
+}
+
+steadkey_result vault_list_namespace(const char *namespace_path, vault_namespace_cursor *cursor,
+    vault_item_filename *names, size_t limit, size_t *count)
+{
+    return vault_list_namespace_filtered(namespace_path, NULL, NULL, cursor, names, limit, count);
 }
 
 steadkey_result vault_check_namespace_sizes(const char *namespace_path, size_t limit)

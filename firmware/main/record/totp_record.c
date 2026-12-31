@@ -173,12 +173,11 @@ static steadkey_result find_by_name(const vault_record_context *storage,
     for (;;) {
         vault_item_filename files[PAGE_SIZE];
         size_t count = 0;
-        rc = vault_list_namespace(group, &cursor, files, PAGE_SIZE, &count);
+        rc = vault_list_namespace_filtered(group, prefix, NULL, &cursor, files, PAGE_SIZE, &count);
         if (rc == STEADKEY_CURSOR_END) break;
         if (rc != STEADKEY_OK) return rc;
         if (!count || count > PAGE_SIZE) return STEADKEY_ERR_BACKEND_ENUMERATION_RESULT_INVALID;
         for (size_t i = 0; i < count; ++i) {
-            if (memcmp(files[i].text, prefix, PREFIX_LEN)) continue;
             vault_entry_id candidate;
             rc = filename_id(&files[i], &candidate);
             if (rc != STEADKEY_OK) return rc;

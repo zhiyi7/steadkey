@@ -431,13 +431,9 @@ static steadkey_result scan_next(const passkey_record_context *storage,
     for (;;) {
         vault_item_cursor next = *cursor;
         vault_item_filename candidate;
-        rc = record_next_filename(ns, &next.scan, &candidate);
+        rc = record_next_filename_filtered(ns, filter ? prefix : NULL, NULL, &next.scan, &candidate);
         if (rc == STEADKEY_CURSOR_END) *cursor = next;
         if (rc != STEADKEY_OK) return rc;
-        if (filter && strncmp(candidate.text, prefix, RP_PREFIX)) {
-            *cursor = next;
-            continue;
-        }
         uint8_t local[PROOF_SIZE];
         uint8_t *proof = row ? row->proof : local;
         const uint8_t *name = (const uint8_t *)candidate.text;

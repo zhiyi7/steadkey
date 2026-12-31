@@ -219,11 +219,22 @@ static steadkey_result raw_list(const char *ns, storage_page *page)
     if (rc) return lfs_result(rc);
     struct lfs_info info;
     steadkey_result result = STEADKEY_OK;
-    while ((rc = lfs_dir_read(&filesystem, &directory, &info)) > 0) {
+    /* LittleFS directories are ordered by filename (on-disk SPEC). The
+     * opaque tell/seek position resumes a bounded page without reading all
+     * preceding filenames again. The common cursor rejects stale revisions. */
+    if (page->names && page->native_position) rc = lfs_dir_seek(&filesystem, &directory, page->native_position);
+    const size_t pre = page->names ? strlen(page->prefix) : 0;
+    if (!rc) while ((rc = lfs_dir_read(&filesystem, &directory, &info)) > 0) {
         if (!strcmp(info.name, ".") || !strcmp(info.name, "..")) continue;
         if (uncommitted_file(&info)) continue;
+        if (pre && strncmp(info.name, page->prefix, pre) > 0) break;
         result = info.type == LFS_TYPE_REG ? page_add(page, info.name) : STEADKEY_ERR_VAULT_NATIVE_OBJECT_TYPE_MISMATCH;
-        if (result != STEADKEY_OK) break;
+        if (result != STEADKEY_OK || (page->names && page->count == page->limit)) break;
+    }
+    if (page->names && result == STEADKEY_OK && rc >= 0) {
+        lfs_soff_t position = lfs_dir_tell(&filesystem, &directory);
+        if (position < 0) rc = position;
+        else page->native_position = (uint32_t)position;
     }
     int closed = lfs_dir_close(&filesystem, &directory);
     return result != STEADKEY_OK ? result : lfs_result(rc < 0 ? rc : closed);
