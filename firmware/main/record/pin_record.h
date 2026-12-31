@@ -13,12 +13,9 @@ typedef struct {
 } pin_check_record;
 typedef struct { uint8_t failure_count; } pin_retry_state;
 
-/* Board-internal. The caller authorizes first setup and prepares the record. */
-steadkey_result pin_check_create(const pin_check_record *prepared_check);
-
 /* Board-only operations. Caller holds the existing board business lock. */
+/* Only for finishing a legacy bank migration. */
 steadkey_result pin_check_update(const pin_check_record *data);
-steadkey_result pin_check_upsert(const pin_check_record *data);
 steadkey_result pin_retry_find_unique(pin_retry_state *out);
 steadkey_result pin_retry_create(const pin_retry_state *data);
 steadkey_result pin_retry_update(const pin_retry_state *data);

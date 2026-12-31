@@ -80,6 +80,11 @@ steadkey_result oath_check_find_unique(oath_check_record *out)
     return rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND ? STEADKEY_ERR_OATH_CHECK_NOT_FOUND : rc;
 }
 
+static steadkey_result legacy_oath_key(const uint8_t *wire, vault_item_key *dek)
+{
+    return totp_prepare_key(wire[1] ? wire + 2 : NULL, dek);
+}
+
 static steadkey_result oath_envelope(const oath_check_record *check, key_operation op,
     vault_item_key *dek, bool writable)
 {
@@ -89,14 +94,8 @@ static steadkey_result oath_envelope(const oath_check_record *check, key_operati
     steadkey_result rc = record_prepare_root_key(STEADKEY_SCOPE_OATH, "totp-wrap-v1", &base);
     if (!rc) rc = record_mix_key(&base, wire + 1, check->has_password ? 17 : 1, &wrap);
     mbedtls_platform_zeroize(&base, sizeof(base));
-    if (!rc && !op) {
-        bool legacy;
-        uint8_t current[18];
-        rc = key_state_read(KEY_OATH, current, &legacy);
-        mbedtls_platform_zeroize(current, sizeof(current));
-        if (!rc && legacy) rc = totp_prepare_key(check->has_password ? check->access_key : NULL, dek);
-        if (!rc) rc = key_state_open(KEY_OATH, wire, wrap.bytes, dek, writable);
-    } else if (!rc) rc = key_state_commit(KEY_OATH, op, wire, wrap.bytes, dek, NULL);
+    if (!rc && !op) rc = key_state_open(KEY_OATH, wire, wrap.bytes, dek, writable, legacy_oath_key);
+    else if (!rc) rc = key_state_commit(KEY_OATH, op, wire, wrap.bytes, dek, NULL);
     mbedtls_platform_zeroize(&wrap, sizeof(wrap));
     mbedtls_platform_zeroize(wire, sizeof(wire));
     return rc;

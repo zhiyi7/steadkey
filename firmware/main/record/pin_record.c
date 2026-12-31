@@ -198,31 +198,12 @@ steadkey_result pin_retry_repair(const pin_retry_state *data)
     return write_retry(data);
 }
 
-steadkey_result pin_check_create(const pin_check_record *prepared_check)
-{
-    if (!pin_check_record_valid(prepared_check)) return STEADKEY_ERR_INVALID_ARGUMENT;
-    const steadkey_result rc = vault_item_exists(check_path);
-    if (rc == STEADKEY_OK) return STEADKEY_ERR_ALREADY_EXISTS;
-    if (rc != STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) return rc;
-    return write_check(prepared_check);
-}
-
 steadkey_result pin_check_update(const pin_check_record *data)
 {
     if (!pin_check_record_valid(data)) return STEADKEY_ERR_INVALID_ARGUMENT;
     pin_check_record existing;
     const steadkey_result rc = pin_check_find_unique(&existing);
     return rc == STEADKEY_OK ? write_check(data) : rc;
-}
-
-steadkey_result pin_check_upsert(const pin_check_record *data)
-{
-    if (!pin_check_record_valid(data)) return STEADKEY_ERR_INVALID_ARGUMENT;
-    pin_check_record existing;
-    const steadkey_result rc = pin_check_find_unique(&existing);
-    if (rc != STEADKEY_OK && rc != STEADKEY_ERR_PIN_CHECK_RECORD_NOT_FOUND) return rc;
-    /* Same confirmed create/update write primitive, under the same lock. */
-    return write_check(data);
 }
 
 static void encode_change(uint8_t *out, uint8_t role, vault_item_area source,

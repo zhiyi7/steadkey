@@ -1227,6 +1227,8 @@ async def exercise_totp_suite(board, totp_cap, *, test_access_password=True):
             await board.close_totp_view()
             reopened = await board.open_totp_view()
             verify(reopened[3] is False, "Cleared TOTP password must stay removed across reopen")
+            verify((await board.management_call(4, {2: plain_id, 3: TIME}))[2] == "94287082",
+                   "Clearing the OATH password preserves the original TOTP seed")
 
         for record_id in (plain_id, touch_id):
             await board.management_call(6, {2: record_id, 98: board.totp_view})
@@ -1454,6 +1456,7 @@ async def run_matrix(board, full, resume_passkeys, usb_serial=None):
 
         await board.pin(6, TEST_RP, 3)
         await board.set_or_change_pin(ROTATED_PIN, old_pin=PIN)
+        await board.pin(6, TEST_RP, 3, pin=ROTATED_PIN)
         await board.set_or_change_pin(PIN, old_pin=ROTATED_PIN)
         await expect(0xe2, board.command("relay", 0x43, {2: 10}))
         token = await board.pin(6, TEST_RP, 3)

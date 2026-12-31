@@ -12,6 +12,8 @@ enum { BOND_SETTINGS = 1, NIMBLE, PHY, FIRST_VAULT_NAMESPACE, MAX_VAULT_NAMESPAC
 static const char *const bond_names[] = {NULL, "bond_settings", "nvs_nimble", "nvs_phy"};
 static struct { char logical[16], directory[48]; } vault_names[MAX_VAULT_NAMESPACES];
 static unsigned vault_name_count;
+/* Every read, write, enumeration and migration opens a bank namespace first. */
+unsigned host_bank_opens;
 static bool bond_storage_ready;
 static bool mismatch_after_write;
 
@@ -115,6 +117,7 @@ esp_err_t nvs_open_from_partition(const char *partition, const char *name, int m
         (mode != NVS_READONLY && mode != NVS_READWRITE)) return ESP_ERR_INVALID_ARG;
     const size_t len = strlen(name);
     if (!len || len > 15) return ESP_ERR_INVALID_ARG;
+    if (!strncmp(name, "a/", 2) || !strncmp(name, "b/", 2)) ++host_bank_opens;
     /* Escape the whole NVS namespace into one host directory, not a
      * hierarchy. In particular, a/passkey and a are unrelated NVS groups. */
     static const char hex[] = "0123456789abcdef";

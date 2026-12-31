@@ -1,6 +1,7 @@
 #include "bootstrap.h"
 #include "hal/protection_bonds.h"
 #include "root_key/root_service.h"
+#include "record/key_state.h"
 #include "usecase/device_reset.h"
 #include "usecase/oath.h"
 #include "usecase/pin_vault.h"
@@ -22,11 +23,13 @@ steadkey_result steadkey_runtime_initialize(void)
     available = false;
     pin_vault_lock();
     root_service_close();
-    steadkey_result rc = root_service_start();
+    bool created;
+    steadkey_result rc = root_service_start(&created);
     if (rc != STEADKEY_OK) {
         platform_report_startup(STEADKEY_STARTUP_ROOT_FAILED, rc);
         return rc;
     }
+    if (created) key_state_init_reserve();
     rc = steadkey_device_reset_initialize();
     if (rc != STEADKEY_OK) {
         root_service_close();

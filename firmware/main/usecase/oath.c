@@ -43,14 +43,21 @@ static steadkey_result read_check(oath_check_record *out, bool *fresh)
     return rc == STEADKEY_OK && !valid_check(out) ? STEADKEY_ERR_OATH_CHANGE_STATE_INVALID : rc;
 }
 
-static steadkey_result storage_key(const oath_check_record *state, vault_item_key *key)
+static steadkey_result check_pending(steadkey_result rc)
 {
-    steadkey_result rc = oath_key_open(state, key, !steadkey_runtime_read_only());
     if (rc) {
         bool pending;
-        if (key_state_pending(KEY_OATH, &pending) || pending) { changing = true; revoke(); }
+        if (key_state_pending(KEY_OATH, &pending) || pending) {
+            changing = true;
+            revoke();
+        }
     }
     return rc;
+}
+
+static steadkey_result storage_key(const oath_check_record *state, vault_item_key *key)
+{
+    return check_pending(oath_key_open(state, key, !steadkey_runtime_read_only()));
 }
 
 static steadkey_result cache_open(const oath_check_record *state, vault_item_key *out)
@@ -167,7 +174,8 @@ static steadkey_result open_context(bool authorized, vault_record_context *ctx, 
     bool fresh;
     steadkey_result rc = read_check(&state, &fresh);
     if (!rc && state.has_password && !authorized) rc = STEADKEY_ERR_OATH_AUTHORIZATION_REQUIRED;
-    if (!rc && fresh) rc = steadkey_runtime_read_only() ? STEADKEY_ERR_ACCESS_DENIED : oath_key_commit(&state, KEY_INITIAL, key);
+    if (!rc && fresh) rc = steadkey_runtime_read_only() ? STEADKEY_ERR_ACCESS_DENIED :
+        check_pending(oath_key_commit(&state, KEY_INITIAL, key));
     else if (!rc && !fresh) rc = cache_open(&state, key);
     if (rc == STEADKEY_OK) *ctx = (vault_record_context){.area = (char)state.area, .record_key = key};
     mbedtls_platform_zeroize(&state, sizeof(state));
@@ -227,7 +235,7 @@ steadkey_result oath_restore_key(bool authorized)
     if (!rc && !fresh) rc = oath_key_open(&state, &dek, false);
     if (!rc) {
         oath_forget_key();
-        rc = oath_key_commit(&state, fresh ? KEY_INITIAL : KEY_RESTORE, &dek);
+        rc = check_pending(oath_key_commit(&state, fresh ? KEY_INITIAL : KEY_RESTORE, &dek));
     }
     mbedtls_platform_zeroize(&state, sizeof(state));
     mbedtls_platform_zeroize(&dek, sizeof(dek));

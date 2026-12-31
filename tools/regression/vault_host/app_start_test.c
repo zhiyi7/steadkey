@@ -40,7 +40,8 @@ void board_hardware_init(void) { record('H'); }
 steadkey_result steadkey_crypto_init(void) { record('C'); return crypto ? STEADKEY_OK : STEADKEY_ERR_CRYPTO_OPERATION_FAILED; }
 steadkey_result random_init(void) { record('R'); return entropy ? STEADKEY_OK : STEADKEY_ERR_IO_FAILURE; }
 void root_service_close(void) {}
-steadkey_result root_service_start(void) { record('V'); return vault ? STEADKEY_OK : STEADKEY_ERR_IO_FAILURE; }
+steadkey_result root_service_start(bool *created) { *created = false; record('V'); return vault ? STEADKEY_OK : STEADKEY_ERR_IO_FAILURE; }
+void key_state_init_reserve(void) { assert(false); }
 void pin_vault_lock(void) {}
 steadkey_result pin_vault_resume_change(void) { return STEADKEY_OK; }
 steadkey_result oath_bootstrap(void) { return STEADKEY_OK; }

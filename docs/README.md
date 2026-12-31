@@ -9,6 +9,7 @@
 
 - [项目不变量](design/invariant.md)
 - [固件数据流与分层设计](design/steadkey%20layer%20design.md)，含记录、OATH 和恢复边界。
+- [数据加密改造方案](design/data-encryption.md)，阶段一（信封加密）和阶段二（恢复与重置）已实现，阶段三（主动轮换）待实现。
 - [FIDO 协议取舍与客户端兼容性](design/fido-compatibility.md)，含 Windows BLE 缓存、PRF 和验证优先级。
 
 ## 客户端算法兼容性

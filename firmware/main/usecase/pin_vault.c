@@ -135,7 +135,7 @@ static steadkey_result verify(const pin_check_record *check, const pin_input_mat
             uint8_t wire[3 + CHECK_SIZE];
             pin_encode_check(check, wire);
             memcpy(data_key->bytes, keys.data, sizeof(data_key->bytes));
-            rc = key_state_open(KEY_PIN, wire, keys.wrap, data_key, upgrade && !steadkey_runtime_read_only());
+            rc = key_state_open(KEY_PIN, wire, keys.wrap, data_key, upgrade && !steadkey_runtime_read_only(), NULL);
             if (!rc && wrap) memcpy(wrap->bytes, keys.wrap, sizeof(wrap->bytes));
             if (!rc && (retry_cache.failures || retry_cache.dirty)) update_retry(0);
             if (rc) pin_vault_lock();
@@ -319,7 +319,7 @@ static bool pin_plaintext(const uint8_t plain[64], size_t *length, uint8_t *poin
 }
 
 static steadkey_result prepare_check(const uint8_t padded_pin[64], vault_item_area area,
-    pin_check_record *check, vault_item_key *data_key)
+    pin_check_record *check, vault_item_key *wrap)
 {
     fido_config_data config;
     steadkey_result rc = fido_config_find_unique(&config);
@@ -342,7 +342,7 @@ static steadkey_result prepare_check(const uint8_t padded_pin[64], vault_item_ar
     }
     if (rc == STEADKEY_OK)
         rc = steadkey_crypto_result(vault_pin_check(true, keys.check, check->encrypted_check));
-    if (!rc) memcpy(data_key->bytes, keys.wrap, sizeof(data_key->bytes));
+    if (!rc) memcpy(wrap->bytes, keys.wrap, sizeof(wrap->bytes));
     mbedtls_platform_zeroize(hash, sizeof(hash));
     mbedtls_platform_zeroize(&material, sizeof(material));
     mbedtls_platform_zeroize(&keys, sizeof(keys));
@@ -476,7 +476,11 @@ steadkey_result pin_vault_change(const pin_input_material *old_pin, const uint8_
     if (!rc && result.state == PIN_VERIFY_COOLDOWN) rc = STEADKEY_ERR_PIN_COOLDOWN_ACTIVE;
     if (!rc) rc = prepare_check(padded_new_pin, current.area, &next, &next_wrap);
     if (!rc && !mbedtls_ct_memcmp(wrap.bytes, next_wrap.bytes, KEY_SIZE)) rc = STEADKEY_ERR_PIN_NEW_EQUALS_CURRENT;
-    if (!rc) rc = commit_pin(&next, KEY_CHANGE, &next_wrap, &dek);
+    if (!rc) {
+        rc = commit_pin(&next, KEY_CHANGE, &next_wrap, &dek);
+        bool pending;
+        if (rc && !key_state_pending(KEY_PIN, &pending) && pending) rc = STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS;
+    }
     mbedtls_platform_zeroize(&wrap, sizeof(wrap));
     mbedtls_platform_zeroize(&next_wrap, sizeof(next_wrap));
     mbedtls_platform_zeroize(&dek, sizeof(dek));

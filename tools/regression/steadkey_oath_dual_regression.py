@@ -134,6 +134,14 @@ async def run(args, pin, password):
                 check(compare_digest(usb.derive_key(proof_input), ble.oath_derive_key(proof_input, board.oath_id)),
                       "The designated USB and BLE peers do not share the same OATH app")
                 same_device = True
+                if args.repair_fixture:
+                    # External fixture removes a PIN/OATH copy and faults only its repair write.
+                    # Repeat after clearing the fault and rebooting to check persistent recovery.
+                    usb_find(usb, "Migration")
+                    await web_find(board, capacity, "Migration")
+                    await board.close_totp_view()
+                    print("PASS PIN and independent USB/Web OATH unlock and RFC code on repair fixture")
+                    return
                 if args.damaged_fixture:
                     return await check_damaged_fixture(board, usb, password)
                 for label in labels:
@@ -189,15 +197,18 @@ def main():
     buttons.add_argument("--fixture-port", help="Separate dry-contact fixture serial port")
     parser.add_argument("--fixture-id", help="Eight-character registered fixture ID")
     parser.add_argument("--quiet", action="store_true", help="Do not rely on diagnostic logs")
-    parser.add_argument("--damaged-fixture", action="store_true",
+    fixtures = parser.add_mutually_exclusive_group()
+    fixtures.add_argument("--repair-fixture", action="store_true",
+                          help="Check unlock and read on a preconfigured single-copy repair fault fixture")
+    fixtures.add_argument("--damaged-fixture", action="store_true",
                         help="Disposable board only: remove and reinstate the test password with one damaged OATH record")
     args = parser.parse_args()
     if bool(args.fixture_port) != bool(args.fixture_id):
         parser.error("--fixture-port and --fixture-id must be specified together")
     pin = getpass.getpass("SteadKey management PIN: ")
     password = getpass.getpass("Existing OATH password: ")
-    if args.damaged_fixture and (pin != "1111" or password != "111111a"):
-        parser.error("the damaged fixture requires the isolated test credentials")
+    if (args.damaged_fixture or args.repair_fixture) and (pin != "1111" or password != "111111a"):
+        parser.error("the isolated fixture requires the isolated test credentials")
     if not pin.isascii() or not 4 <= len(pin) <= 63 or not password:
         parser.error("an existing management PIN and OATH access password are required")
     asyncio.run(asyncio.wait_for(run(args, pin.encode(), password), timeout=150))

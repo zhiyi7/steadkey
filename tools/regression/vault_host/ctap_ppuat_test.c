@@ -41,6 +41,7 @@ void platform_private_link_unlock(void) {}
 enum { RESIDENT_ID_BYTES = sizeof(((passkey_credential_id *)0)->bytes) };
 
 /* Host fixture entropy only; firmware crypto and persisted records are real. */
+extern unsigned host_bank_opens;
 static bool fail_entropy;
 
 steadkey_result random_bytes(void *out, size_t length)
@@ -855,10 +856,31 @@ static void test_pin_states(void)
         const char *path = i ? "state/pin_key_b" : "state/pin_check";
         pin_vault_lock();
         assert(!vault_delete_item(path));
+        assert(!setenv("STEADKEY_TEST_FAIL_WRITE", i ? "vault-nvs-7374617465/pin_key_b" :
+            "vault-nvs-7374617465/pin_check", 1));
+        assert(!pin_vault_unlock(&pin, &result) && result.state == PIN_VERIFY_MATCH);
+        assert(!pin_vault_copy_key(&first, NULL) && !memcmp(&first, &second, sizeof(first)));
+        assert(vault_item_exists(path) == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
+        assert(!unsetenv("STEADKEY_TEST_FAIL_WRITE"));
+        pin_vault_lock();
         assert(!pin_vault_unlock(&pin, &result) && result.state == PIN_VERIFY_MATCH);
         assert(!vault_item_exists(path) && !pin_vault_copy_key(&first, NULL));
         assert(!memcmp(first.bytes, second.bytes, 32));
     }
+    const uint8_t next_pin[64] = "2222";
+    assert(!setenv("STEADKEY_TEST_FAIL_WRITE", "vault-nvs-7374617465/pin_key_tx", 1));
+    assert(pin_vault_change(&pin, next_pin) == STEADKEY_ERR_VAULT_BACKEND_OPERATION_FAILED);
+    assert(vault_item_exists("state/pin_tmp_a") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
+    assert(vault_item_exists("state/pin_tmp_b") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
+    assert(!setenv("STEADKEY_TEST_FAIL_WRITE", "vault-nvs-7374617465/pin_key_b", 1));
+    assert(pin_vault_change(&pin, next_pin) == STEADKEY_ERR_PIN_CHANGE_IN_PROGRESS);
+    assert(!vault_item_exists("state/pin_key_tx") && !pin_vault_is_unlocked());
+    assert(!unsetenv("STEADKEY_TEST_FAIL_WRITE"));
+    assert(!pin_vault_resume_change());
+    pin_input_material next;
+    assert(!steadkey_sha256(next_pin, 4, hash));
+    memcpy(next.bytes, hash, sizeof(next.bytes));
+    assert(!pin_vault_change(&next, (const uint8_t[64]){"1111"}));
     vault_item_key outer;
     assert(!root_service_named_record_key(STEADKEY_SCOPE_VAULT, "pin_check", outer.bytes));
     uint8_t state[1024];
@@ -868,6 +890,11 @@ static void test_pin_states(void)
     state[n - 1] ^= 1;
     assert(!vault_write_item("state/pin_check", &outer, state, n));
     assert(!vault_delete_item("state/pin_key_b"));
+    uint8_t wire[3 + CHECK_SIZE];
+    assert(!key_state_read(KEY_PIN, wire, NULL));
+    memset(&first, 0xaa, sizeof(first));
+    assert(key_state_open(KEY_PIN, wire, derived.wrap, &first, true, NULL) == STEADKEY_ERR_DATA_CORRUPT);
+    assert(!memcmp(first.bytes, (uint8_t[32]){0}, 32));
     assert(pin_vault_unlock(&pin, &result) == STEADKEY_ERR_DATA_CORRUPT);
     assert(!pin_vault_is_unlocked() && vault_item_exists("state/pin_key_b") == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND);
     for (unsigned version = 1; version <= 2; ++version) {
@@ -936,8 +963,10 @@ static void test_pin_rewrap(const ctap_ui *ui)
         vault_item_key original, reopened;
         uint8_t token[32];
         assert(!pin_vault_copy_key(&original, NULL));
+        const unsigned opens = host_bank_opens;
         assert(!pin_v2_set_or_change(ui, "1111", "2222"));
         assert(!pin_v2_set_or_change(ui, "2222", "1111"));
+        assert(host_bank_opens == opens);
         assert(!pin_v2_get_token(ui, "1111", 2, "github.com", token));
         assert(!pin_vault_copy_key(&reopened, NULL) && !memcmp(&original, &reopened, sizeof(original)));
         assert(pin_change_record_exists(PIN_CHANGE_RECORD_OLD) == STEADKEY_ERR_PIN_CHANGE_ENVELOPE_NOT_FOUND);
@@ -1997,6 +2026,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "ctap-wire")) {
         wire_fixture();
     } else if (!strcmp(argv[1], "key-states")) {
+        assert(!vault_item_exists("state/reserve.tmp"));
         ctap_new_session();
         ctap_pin_cache cache = {.generation = 1};
         ctap_ui usb = usb_ui(&cache);
@@ -2005,6 +2035,7 @@ int main(int argc, char **argv)
         uint8_t token[32];
         assert(!pin_v2_get_token(&usb, "1111", 2, "github.com", token));
         test_pin_rewrap(&usb);
+        assert(!vault_item_exists("state/reserve.tmp"));
     } else if (!strcmp(argv[1], "ctap-ppuat")) {
         test_curve25519_vectors();
         test_curve25519_adapter();

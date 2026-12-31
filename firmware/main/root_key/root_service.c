@@ -64,8 +64,9 @@ static steadkey_result publish(vault_root_binding *root)
     return rc;
 }
 
-steadkey_result root_service_start(void)
+steadkey_result root_service_start(bool *created)
 {
+    *created = false;
     vault_root_binding root = {0};
     steadkey_result rc = root_binding_find_unique(&root);
     if (rc == STEADKEY_OK) {
@@ -88,7 +89,10 @@ steadkey_result root_service_start(void)
                 RANDOM_ARRAY(root.pgp_generation) != STEADKEY_OK ||
                 RANDOM_ARRAY(root.otp_generation) != STEADKEY_OK)
                 rc = STEADKEY_ERR_CRYPTO_OPERATION_FAILED;
-            else rc = publish(&root);
+            else {
+                rc = publish(&root);
+                *created = rc == STEADKEY_OK;
+            }
         }
     }
     mbedtls_platform_zeroize(&root, sizeof(root));

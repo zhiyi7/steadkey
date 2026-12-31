@@ -5,7 +5,7 @@
 
 
 void root_service_close(void);
-steadkey_result root_service_start(void);
+steadkey_result root_service_start(bool *created);
 steadkey_result root_service_reset_fido(const uint8_t generation_id[16]);
 steadkey_result root_service_reset_user_domains(const uint8_t generation_id[16], bool erase_root);
 bool root_service_info(uint8_t *source, uint8_t *slot);
