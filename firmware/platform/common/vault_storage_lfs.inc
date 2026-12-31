@@ -12,7 +12,7 @@ static int sync_flash(const struct lfs_config *config) { (void)config; return 0;
 
 static struct lfs_config geometry = {
     .read = read_flash, .prog = program_flash, .erase = erase_flash, .sync = sync_flash,
-    .read_size = 16, .prog_size = FLASH_PAGE_SIZE, .block_size = FLASH_SECTOR_SIZE,
+    .read_size = FLASH_READ_SIZE, .prog_size = FLASH_PAGE_SIZE, .block_size = FLASH_SECTOR_SIZE,
     .block_cycles = 250, .cache_size = 1024,
     .lookahead_size = 96
 };
