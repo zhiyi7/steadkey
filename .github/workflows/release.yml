@@ -44,7 +44,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   build-s3:
-    name: Build ESP32-S3 (${{ matrix.flash_mib }} MiB, ${{ matrix.mode }})
+    name: Build ESP32-S3 (${{ matrix.flash_mib }} MiB)
     needs: meta
     env:
       STEADKEY_FIRMWARE_VERSION: ${{ needs.meta.outputs.version }}
@@ -53,7 +53,6 @@ jobs:
       fail-fast: false
       matrix:
         flash_mib: [4, 8]
-        mode: [signed, unsigned]
     steps:
       - name: Checkout steadkey
         uses: actions/checkout@v4
@@ -69,25 +68,14 @@ jobs:
           sparse-checkout: keys
 
       - name: Install uv and esptool
-        if: matrix.mode == 'signed'
         uses: astral-sh/setup-uv@v5
-      - if: matrix.mode == 'signed'
-        run: uv tool run --from 'esptool==5.7.0' espsecure --help >/dev/null
+      - run: uv tool run --from 'esptool==5.7.0' espsecure --help >/dev/null
 
       - name: Install ESP-IDF and LittleFS
         working-directory: steadkey
         run: python3 tools/steadkey_device.py --board esp32-s3 --only sdk-install
 
-      - name: Build & verify ESP32-S3 (unsigned)
-        if: matrix.mode == 'unsigned'
-        working-directory: steadkey
-        run: |
-          python3 tools/steadkey_device.py --board esp32-s3 \
-            --flash-mib ${{ matrix.flash_mib }} --profile production --unsigned \
-            --only sdk-check,build,verify
-
       - name: Build ESP32-S3 with community public key
-        if: matrix.mode == 'signed'
         working-directory: steadkey
         env:
           STEADKEY_S3_SIGNING_PUBKEY: ${{ github.workspace }}/flasher/keys/community-s3.pub.pem
@@ -96,7 +84,6 @@ jobs:
             --flash-mib ${{ matrix.flash_mib }} --profile production --only sdk-check,build
 
       - name: Sign & verify ESP32-S3
-        if: matrix.mode == 'signed'
         working-directory: steadkey
         env:
           STEADKEY_COMMUNITY_S3_SIGNING_KEY: ${{ secrets.STEADKEY_COMMUNITY_S3_SIGNING_KEY }}
@@ -116,32 +103,25 @@ jobs:
           set -euo pipefail
           TAG="${{ needs.meta.outputs.tag }}"
           MIB="${{ matrix.flash_mib }}"
-          MODE="${{ matrix.mode }}"
-          OUT="$GITHUB_WORKSPACE/out/s3-${MIB}m-${MODE}"
+          OUT="$GITHUB_WORKSPACE/out/s3-${MIB}m-signed"
           mkdir -p "$OUT"
           if [ "$MIB" = "4" ]; then
             SRC="$GITHUB_WORKSPACE/steadkey/firmware/build/s3-supermini-factory-4m-quiet"
           else
             SRC="$GITHUB_WORKSPACE/steadkey/firmware/build/s3-supermini-8m-quiet"
           fi
-          PREFIX="steadkey-${TAG}-esp32-s3-${MIB}m-${MODE}"
-          if [ "$MODE" = "unsigned" ]; then
-            SRC="${SRC}-unsigned"
-            cp "$SRC/bootloader/bootloader.bin" "$OUT/${PREFIX}-bootloader.bin"
-            cp "$SRC/steadkey.bin" "$OUT/${PREFIX}-app.bin"
-          else
-            cp "$SRC/bootloader/bootloader.signed.bin" "$OUT/${PREFIX}-bootloader.bin"
-            cp "$SRC/steadkey.signed.bin" "$OUT/${PREFIX}-app.bin"
-          fi
+          PREFIX="steadkey-${TAG}-esp32-s3-${MIB}m-signed"
+          cp "$SRC/bootloader/bootloader.signed.bin" "$OUT/${PREFIX}-bootloader.bin"
+          cp "$SRC/steadkey.signed.bin" "$OUT/${PREFIX}-app.bin"
           cp "$SRC/partition_table/partition-table.bin" "$OUT/${PREFIX}-partition-table.bin"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: s3-${{ matrix.flash_mib }}m-${{ matrix.mode }}
-          path: out/s3-${{ matrix.flash_mib }}m-${{ matrix.mode }}
+          name: s3-${{ matrix.flash_mib }}m-signed
+          path: out/s3-${{ matrix.flash_mib }}m-signed
 
   build-rp2350:
-    name: Build RP2350-Zero (${{ matrix.flash_mib }} MiB, ${{ matrix.mode }})
+    name: Build RP2350-Zero (${{ matrix.flash_mib }} MiB)
     needs: meta
     env:
       STEADKEY_FIRMWARE_VERSION: ${{ needs.meta.outputs.version }}
@@ -150,7 +130,6 @@ jobs:
       fail-fast: false
       matrix:
         flash_mib: [2, 4]
-        mode: [signed, unsigned]
     steps:
       - name: Checkout steadkey
         uses: actions/checkout@v4
@@ -202,17 +181,9 @@ jobs:
         working-directory: steadkey
         run: |
           python3 tools/steadkey_device.py --board rp2350 --flash-mib ${{ matrix.flash_mib }} --picotool /usr/local/bin/picotool \
-            --build-dir "$PWD/firmware/build/rp2350-zero-${{ matrix.mode }}" --only sdk-check,build
-
-      - name: Convert unsigned RP2350-Zero to UF2
-        if: matrix.mode == 'unsigned'
-        working-directory: steadkey
-        run: |
-          /usr/local/bin/picotool uf2 convert firmware/build/rp2350-zero-unsigned/steadkey_rp2350_zero.elf \
-            firmware/build/rp2350-zero-unsigned/steadkey_rp2350_zero.uf2 --abs-block 0x100fff00
+            --build-dir "$PWD/firmware/build/rp2350-zero-signed" --only sdk-check,build
 
       - name: Sign & verify RP2350-Zero
-        if: matrix.mode == 'signed'
         working-directory: steadkey
         env:
           STEADKEY_COMMUNITY_RP2350_SIGNING_KEY: ${{ secrets.STEADKEY_COMMUNITY_RP2350_SIGNING_KEY }}
@@ -230,19 +201,14 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ needs.meta.outputs.tag }}"
-          MODE="${{ matrix.mode }}"
-          OUT="$GITHUB_WORKSPACE/out/rp2350-${{ matrix.flash_mib }}m-${MODE}"
+          OUT="$GITHUB_WORKSPACE/out/rp2350-${{ matrix.flash_mib }}m-signed"
           mkdir -p "$OUT"
-          if [ "$MODE" = "unsigned" ]; then
-            cp "$GITHUB_WORKSPACE/steadkey/firmware/build/rp2350-zero-unsigned/steadkey_rp2350_zero.uf2" "$OUT/steadkey-${TAG}-rp2350-zero-${{ matrix.flash_mib }}m-unsigned.uf2"
-          else
-            cp "$GITHUB_WORKSPACE/steadkey/firmware/build/rp2350-zero-signed/steadkey_rp2350_zero.signed.uf2" "$OUT/steadkey-${TAG}-rp2350-zero-${{ matrix.flash_mib }}m-signed.uf2"
-          fi
+          cp "$GITHUB_WORKSPACE/steadkey/firmware/build/rp2350-zero-signed/steadkey_rp2350_zero.signed.uf2" "$OUT/steadkey-${TAG}-rp2350-zero-${{ matrix.flash_mib }}m-signed.uf2"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: rp2350-${{ matrix.flash_mib }}m-${{ matrix.mode }}
-          path: out/rp2350-${{ matrix.flash_mib }}m-${{ matrix.mode }}
+          name: rp2350-${{ matrix.flash_mib }}m-signed
+          path: out/rp2350-${{ matrix.flash_mib }}m-signed
 
   publish:
     permissions:
@@ -326,19 +292,17 @@ jobs:
 
           builds = []
           for mib in (4, 8):
-              for mode, signed in (("signed", True), ("unsigned", False)):
-                  p = f"steadkey-{tag}-esp32-s3-{mib}m-{mode}"
-                  files = [
-                      {"role": "bootloader", "name": f"{p}-bootloader.bin", "address": 0x0, "sha256": sha(f"{p}-bootloader.bin")},
-                      {"role": "partition_table", "name": f"{p}-partition-table.bin", "address": 0xF000, "sha256": sha(f"{p}-partition-table.bin")},
-                  ]
-                  files.append({"role": "app", "name": f"{p}-app.bin", "address": 0x10000, "sha256": sha(f"{p}-app.bin")})
-                  builds.append({"board": "esp32-s3", "flash_mib": mib, "identity": "steadkey", "profile": "production", "signed": signed, "built_at_utc": now, "files": files})
+              p = f"steadkey-{tag}-esp32-s3-{mib}m-signed"
+              files = [
+                  {"role": "bootloader", "name": f"{p}-bootloader.bin", "address": 0x0, "sha256": sha(f"{p}-bootloader.bin")},
+                  {"role": "partition_table", "name": f"{p}-partition-table.bin", "address": 0xF000, "sha256": sha(f"{p}-partition-table.bin")},
+                  {"role": "app", "name": f"{p}-app.bin", "address": 0x10000, "sha256": sha(f"{p}-app.bin")},
+              ]
+              builds.append({"board": "esp32-s3", "flash_mib": mib, "identity": "steadkey", "profile": "production", "signed": True, "built_at_utc": now, "files": files})
 
           for mib in (2, 4):
-              for mode, signed in (("signed", True), ("unsigned", False)):
-                  fn = f"steadkey-{tag}-rp2350-zero-{mib}m-{mode}.uf2"
-                  builds.append({"board": "rp2350-zero", "flash_mib": mib, "identity": "steadkey", "profile": "release", "signed": signed, "built_at_utc": now, "files": [{"role": "uf2", "name": fn, "sha256": sha(fn)}]})
+              fn = f"steadkey-{tag}-rp2350-zero-{mib}m-signed.uf2"
+              builds.append({"board": "rp2350-zero", "flash_mib": mib, "identity": "steadkey", "profile": "release", "signed": True, "built_at_utc": now, "files": [{"role": "uf2", "name": fn, "sha256": sha(fn)}]})
 
           manifest = {"schema_version": 1, "version": tag, "channel": "stable", "commit": commit, "built_at_utc": now, "builds": builds}
           (root / "release-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

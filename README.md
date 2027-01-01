@@ -24,11 +24,11 @@ Open the **[SteadKey Web Portal](https://steadkey.zhiyi-25c.workers.dev)** (Chro
    - **RP2350-Zero**: Hold `BOOTSEL` while plugging in USB until the `RP2350` drive mounts, then write directly from the browser (or download the `.uf2` file and drag it onto the drive).
 3. Follow the on-screen prompt to reset or reconnect once flashing finishes. Importing your own local `.bin` / `.uf2` firmware files is also supported.
 
-> **Security Notice**: The web flasher offers both **community-signed** and **unsigned** builds:
-> - **Community-signed**: Built automatically from this open-source repository by GitHub Actions, signed with dedicated community keys (public keys published in [`steadkey-web-flasher/keys/`](https://github.com/zhiyi7/steadkey-web-flasher/tree/main/keys)), and SHA-256 verified in the browser before flashing. This verifies build origin/integrity and supports Secure Boot / bootkey checks, though it still relies on trusting the CI pipeline and does not automatically enable hardware protection.
-> - **Unsigned**: Strictly for testing on development boards without hardware protection enabled — do not store real credentials on them, as no security or authenticity guarantee is provided.
+> **Security Notice**: The web flasher offers the latest (recommended) and previous stable **community-signed** releases, with SHA-256 and signature verification before flashing. Firmware is built by GitHub Actions and uses dedicated community keys (public keys in [`steadkey-web-flasher/keys/`](https://github.com/zhiyi7/steadkey-web-flasher/tree/main/keys)). Signed firmware works on unprotected development boards without enabling hardware protection.
 >
-> The flasher never burns eFuse/OTP bits and automatically rejects devices with Secure Boot or Flash Encryption enabled. For zero third-party trust in daily use, build and sign your own firmware and enable hardware-backed protection (see [Getting Started](#getting-started)).
+> Export an encrypted backup before switching versions and check release notes for data-format changes. On ESP32-S3, use Full Partition Flash when installing for the first time or switching signing key/type on an unprotected board; App Firmware Only requires a bootloader that trusts the app signing key.
+>
+> The flasher does not burn eFuse/OTP bits. For zero third-party trust in daily use, build and sign your own firmware and enable hardware-backed protection (see [Getting Started](#getting-started)). The developer-only unsigned build path remains available for local testing.
 
 ## Highlights
 
