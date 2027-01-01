@@ -99,7 +99,11 @@ async def run(source_peer, source_pin, target_peer, target_pin, target_usb_seria
 
     print("Use the DESTINATION S3 board for every remaining confirmation.", flush=True)
     async with management_session(ble.ManualButtons(), target_pin, target_peer) as (target, actual_target):
-        target_radio_id = (await target.management_call(20))[9]
+        target_info = await target.management_call(20)
+        target_radio_id = target_info[9]
+        for kind, field in ((1, 23), (2, 24)):
+            ble.verify(sum(row[0] == kind for row in records) <= target_info[field],
+                       "Portable record count fits the reported destination limit")
         ble.verify(actual_source.casefold() != actual_target.casefold() and source_radio_id != target_radio_id and
                    len(source_radio_id) == len(target_radio_id) == 6,
                    "Source and destination must report different physical radio identities")
@@ -124,7 +128,10 @@ async def run(source_peer, source_pin, target_peer, target_pin, target_usb_seria
         surviving = [(kind, record) for kind, record, _ in entries(await target.export_vault(FRAME_LIMIT))]
         ble.verify(surviving == [(1, passkey)], "Abort retains the complete committed passkey, not an empty Vault")
         await ble.expect(ble.STATUS_CODE["restoreTargetNotEmpty"], target.start_restore(header, tag, key))
+        occupied = (await target.management_call(20))[35][3]
         await target.management_call(24, {2: passkey[0]})
+        reclaimed = (await target.management_call(20))[35][3]
+        ble.verify(occupied - reclaimed >= 2 * 4096, "Deleting the last passkey releases its LittleFS bucket pair")
         ble.verify(not entries(await target.export_vault(FRAME_LIMIT)), "Removed only the committed fixture passkey")
         await target.start_restore(header, tag, key)
         for seq, frame in enumerate(frames, 1):

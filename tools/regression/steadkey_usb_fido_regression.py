@@ -463,6 +463,26 @@ def check_pin_protocols(ctap, pin):
     print("PASS both PIN/UV protocols, credential management, and protocol binding", flush=True)
 
 
+def check_cm_scale(ctap, pin, expected):
+    """Explicit read-only inventory of an already populated isolated fixture."""
+    protocol = PinProtocolV2()
+    token = ClientPin(ctap, protocol).get_pin_token(pin, ClientPin.PERMISSION.CREDENTIAL_MGMT)
+    manager = CredentialManagement(ctap, protocol, token)
+    before = manager.get_metadata()
+    start = monotonic()
+    sites = manager.enumerate_rps()
+    elapsed = monotonic() - start
+    require(len(sites) == expected and len({site[4] for site in sites}) == expected, "Unexpected RP inventory")
+    total = 0
+    for site in sites:
+        require(sha256(site[3]["id"].encode()).digest() == site[4], "RP name/hash mismatch")
+        rows = manager.enumerate_creds(site[4])
+        require(rows and len({row[7]["id"] for row in rows}) == len(rows), "Missing or duplicate credential")
+        total += len(rows)
+    require(total == before[1] and manager.get_metadata() == before, "Enumeration changed inventory")
+    print(f"PASS {expected} RPs in {elapsed:.3f}s, {total} credentials in {monotonic()-start-elapsed:.3f}s")
+
+
 def check_ppuat(ctap, pin):
     protocol = PinProtocolV2()
     client = ClientPin(ctap, protocol)
@@ -621,6 +641,8 @@ def check_u2f(device):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
+    parser.add_argument("--cm-scale", type=int, choices=range(1, 513), metavar="RP_COUNT",
+                        help="Only enumerate an existing synthetic fixture with this many distinct RPs")
     parser.add_argument("--pin", help="Only for an isolated test board with a temporary PIN")
     parser.add_argument("--expect-firmware-version", metavar="X.Y.Z|omit", type=release_number,
                         default=argparse.SUPPRESS, help="Check CTAP GetInfo 0x0e against the injected release or omission")
@@ -640,6 +662,10 @@ def main():
     parser.add_argument("--u2f-touch", action="store_true",
                         help="Run only the U2F lifecycle; isolated board, three BOOT presses and counter changes")
     args = parser.parse_args()
+    if args.cm_scale and (args.selection_only or args.extensions_touch or args.large_blobs_write or
+                          args.touch or args.pin_cache_touch or args.ed25519_touch or args.rfc9864_touch or
+                          args.es384_touch or args.full_touch or args.u2f_touch):
+        parser.error("--cm-scale runs independently on a pre-populated fixture")
     if args.extensions_touch and (args.touch or args.full_touch or args.pin_cache_touch or args.ed25519_touch or
                                   args.rfc9864_touch or args.es384_touch or args.selection_only or args.u2f_touch or
                                   args.large_blobs_write):
@@ -682,6 +708,9 @@ def main():
             check_pin_agreement(ctap)
             return
         pin = args.pin if args.pin is not None else getpass("Test PIN: ")
+        if args.cm_scale:
+            check_cm_scale(ctap, pin, args.cm_scale)
+            return
         if args.extensions_touch:
             device_cases(ctap, pin, True, touch_prompt, args.min_pin_rp)
             print("PASS USB CTAP extensions and signed assertion continuations", flush=True)

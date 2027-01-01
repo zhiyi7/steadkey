@@ -78,7 +78,8 @@ else()
     target_link_options(steadkey_otp_slot_native_host PRIVATE -Wl,--gc-sections)
 endif()
 
-add_executable(steadkey_fido_query_host fido_query_test.c ../../../firmware/main/usecase/fido.c)
+add_executable(steadkey_fido_query_host fido_query_test.c ../../../firmware/main/usecase/fido.c
+    ../../../firmware/main/usecase/fido_enumeration.c)
 target_include_directories(steadkey_fido_query_host PRIVATE ../private_protocol_host_stubs ../../../firmware/main)
 target_compile_options(steadkey_fido_query_host PRIVATE -Wall -Wextra -Werror -UNDEBUG -ffunction-sections)
 if(APPLE)

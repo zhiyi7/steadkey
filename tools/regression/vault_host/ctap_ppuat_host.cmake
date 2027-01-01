@@ -12,7 +12,7 @@ set(ppuat_sources
     common/public_suffix.c common/piv_certificate.c usecase/piv.c
     protocol/fido_cbor.c protocol/client_pin.c protocol/ctap_wire.c
     protocol/cbor.c protocol/private_autofill.c protocol/private_message.c
-    usecase/fido.c usecase/pin_vault.c usecase/device_reset.c
+    usecase/fido.c usecase/fido_enumeration.c usecase/pin_vault.c usecase/device_reset.c
     usecase/item_access.c usecase/settings.c usecase/shortcut.c
     usecase/oath.c usecase/autofill.c usecase/login.c usecase/card.c usecase/note.c
     record/banked_record.c record/boot_record.c record/device_reset_record.c

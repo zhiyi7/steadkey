@@ -31,6 +31,7 @@ void platform_private_link_unlock(void) {}
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #if defined(__linux__)
 #include <sys/random.h>
@@ -1179,25 +1180,16 @@ static void test_legacy_enumeration(const ctap_ui *ui)
     assert(!fido_large_blob_key(&original, blob));
     cbor_writer w = {.data = params, .capacity = sizeof(params)};
     cbor_head(&w, 5, 1); cbor_int(&w, 1); cbor_bytes(&w, digest, 32);
-    char file[96];
-    snprintf(file, sizeof(file), "vault-nvs-%s2f706173736b6579/%.*s",
-        area == VAULT_AREA_PRIMARY ? "61" : "62", VAULT_ITEM_NAME_BYTES, (const char *)id.bytes);
-    assert(!setenv("STEADKEY_TEST_FAIL_WRITE", file, 1));
     const unsigned attempts = host_passkey_writes;
-    assert(!cm_call(ui, 4, params, w.length, 2, token, response, &n));
-    assert(!unsetenv("STEADKEY_TEST_FAIL_WRITE"));
-    assert(host_passkey_writes == attempts + 1);
-    assert(!passkey_open_unique(&db, &id, NULL, &after) && !after.public_key.bytes[0]);
-    assert(!memcmp(before.proof, after.proof, sizeof(before.proof)));
     for (int i = 0; i < 2; ++i) {
         assert(!cm_call(ui, 4, params, w.length, 2, token, response, &n));
-        assert(host_passkey_writes == attempts + 2);
+        assert(host_passkey_writes == attempts);
         cbor_item reply;
         assert(cbor_parse(response + 1, n - 1, &reply));
         assert(cbor_bytes_of(cbor_key(reply, 11), 32) && !memcmp(cbor_key(reply, 11).data, blob, 32));
         assert(!passkey_open_unique(&db, &id, NULL, &after));
         assert(!memcmp(before.proof, after.proof, sizeof(before.proof)));
-        assert(!memcmp(pub, after.public_key.bytes, sizeof(pub)));
+        assert(!after.public_key.bytes[0]);
         assert(!memcmp(original.key_material, after.data.key_material, 32));
         assert(after.data.backup_eligible && after.data.has_hmac_secret && after.data.cred_blob_length == 2);
         passkey_readonly_summary ro;
@@ -1209,7 +1201,7 @@ static void test_legacy_enumeration(const ctap_ui *ui)
     assert(!passkey_open_unique(&db, &id, NULL, &after));
     assert(!memcmp(pub, after.public_key.bytes, sizeof(pub)));
     assert(!fido_delete_credential(&id));
-    puts("PASS legacy resident enumeration, transparent upgrade and portable restore");
+    puts("PASS read-only enumeration of unprojected credentials and portable restore");
 }
 
 static void test_resident_lookup_matrix(const ctap_ui *ui)
@@ -2176,17 +2168,70 @@ static void wire_fixture(void)
     assert(feof(stdin));
 }
 
+/* Explicit host-only benchmark. Exclude fixture creation from both timings. */
+static void cm_scale(void)
+{
+    ctap_new_session();
+    ctap_pin_cache cache = {.generation = 1};
+    ctap_ui usb = usb_ui(&cache);
+    assert(!pin_v2_set_or_change(&usb, NULL, "1111"));
+    uint8_t token[32];
+    assert(!pin_v2_get_token(&usb, "1111", 4, NULL, token));
+    enum { TOTAL = 512 };
+    passkey_credential_id ids[TOTAL];
+    passkey_rp_id_hash hashes[TOTAL];
+    for (unsigned i = 0; i < TOTAL; ++i) {
+        passkey_item_data data = {.algorithm = PASSKEY_ES256, .user_id_length = 1, .user_id = {1}};
+        data.rp_id_length = snprintf((char *)data.rp_id, sizeof(data.rp_id), "service-%03u.example.test", i);
+        assert(!steadkey_sha256(data.rp_id, data.rp_id_length, hashes[i].bytes));
+        uint8_t id[FIDO_SEALED_ID_MAX];
+        passkey_public_key key;
+        size_t len;
+        assert(!fido_register(&data, hashes[i].bytes, true, id, &len, &key, NULL));
+        assert(len == sizeof(ids[i].bytes));
+        memcpy(ids[i].bytes, id, len);
+    }
+    const unsigned reads = host_passkey_reads, writes = host_passkey_writes;
+    uint16_t count;
+    fido_cm_result result;
+    const clock_t start = clock();
+    assert(!fido_begin_enumeration(true, false, NULL, 1, 1, &count, &result));
+    assert(count == TOTAL);
+    const clock_t first = clock();
+    bool seen[TOTAL] = {0};
+    for (unsigned i = 0; i < TOTAL; ++i) {
+        if (i) assert(!fido_next_summary(&result));
+        unsigned j = 0;
+        while (j < TOTAL && memcmp(&result.summary.account.rp_hash, &hashes[j], sizeof(hashes[j]))) ++j;
+        assert(j < TOTAL && !seen[j] && result.more == (i + 1 < TOTAL));
+        seen[j] = true;
+    }
+    const clock_t end = clock();
+    assert(host_passkey_reads - reads <= 2 * TOTAL);
+    for (unsigned i = 0; i < TOTAL; ++i) {
+        assert(!fido_begin_enumeration(false, false, &hashes[i], 1, 1, &count, &result));
+        assert(count == 1 && !result.more && !memcmp(&result.summary.account.id, &ids[i], sizeof(ids[i])));
+    }
+    assert(host_passkey_writes == writes);
+    printf("512 RPs CPU ms: first %.2f, all RPs %.2f, all credentials %.2f, reads %u\n",
+        1000.0 * (first-start)/CLOCKS_PER_SEC, 1000.0 * (end-start)/CLOCKS_PER_SEC,
+        1000.0 * (clock()-end)/CLOCKS_PER_SEC, host_passkey_reads-reads);
+    fido_end_enumeration();
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || (strcmp(argv[1], "ctap-ppuat") && strcmp(argv[1], "ctap-ppuat-post-reset") &&
-                      strcmp(argv[1], "key-states") && strcmp(argv[1], "ctap-wire"))) {
-        fprintf(stderr, "usage: %s ctap-ppuat|ctap-ppuat-post-reset|key-states|ctap-wire\n", argv[0]);
+                      strcmp(argv[1], "key-states") && strcmp(argv[1], "ctap-wire") && strcmp(argv[1], "cm-scale"))) {
+        fprintf(stderr, "usage: %s ctap-ppuat|ctap-ppuat-post-reset|key-states|ctap-wire|cm-scale\n", argv[0]);
         return 2;
     }
     assert(steadkey_crypto_init() == STEADKEY_OK);
     assert(steadkey_runtime_initialize() == STEADKEY_OK);
     steadkey_load_settings();
-    if (!strcmp(argv[1], "ctap-wire")) {
+    if (!strcmp(argv[1], "cm-scale")) {
+        cm_scale();
+    } else if (!strcmp(argv[1], "ctap-wire")) {
         wire_fixture();
     } else if (!strcmp(argv[1], "key-states")) {
         assert(!vault_item_exists("state/reserve.tmp"));

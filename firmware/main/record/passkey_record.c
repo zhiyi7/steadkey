@@ -547,24 +547,6 @@ static steadkey_result write_body(const passkey_record_context *storage, const p
     return rc;
 }
 
-steadkey_result passkey_upgrade_public(const passkey_record_context *storage,
-    const passkey_open_record *row, const passkey_public_key *key)
-{
-    if (!valid_context(storage) || !row || !key || !storage->body_key || !storage->proof_key ||
-        row->public_key.bytes[0]) return STEADKEY_ERR_INVALID_ARGUMENT;
-    passkey_credential_id id;
-    memcpy(id.bytes, row->proof, ID_BYTES);
-    uint8_t proof[PROOF_SIZE];
-    const steadkey_result rc = match_proof(storage, &id, NULL, proof);
-    if (rc != STEADKEY_OK) return rc;
-    if (mbedtls_ct_memcmp(proof, row->proof, PROOF_SIZE)) return STEADKEY_ERR_STALE_CURSOR;
-    /* This is a representation-only rewrite. Keep the logical stamp and
-     * any published projection intact. The HAL reseals both segments. */
-    passkey_record_context target = *storage;
-    target.write_public = key;
-    return write_body(&target, &id, &row->data, proof);
-}
-
 static steadkey_result persist(const passkey_record_context *storage, const passkey_credential_id *id,
     const passkey_item_data *data, const uint8_t proof[PROOF_SIZE], bool creating,
     const passkey_public_key *public_key)

@@ -97,6 +97,65 @@ static void check_separate_directories(const char *path_a, const char *path_b, s
     assert(!vault_delete_item(path_b));
 }
 
+static void check_bucket_reclamation(void)
+{
+    /* Exercise the smaller geometry without changing the board's flash identity. */
+    geometry.block_count = 256;
+    assert(!lfs_format(&filesystem, &geometry));
+    assert(!lfs_mount(&filesystem, &geometry));
+    mounted = true;
+    const vault_item_key key = {0};
+    const uint8_t value[] = {1, 2, 3};
+    const char *groups[] = {"passkey", "totp", "login", "card", "passkeymeta",
+        "loginidxweb", "loginidxand", "loginidxios"};
+    for (size_t i = 0; i < sizeof(groups)/sizeof(*groups); ++i) {
+        for (unsigned j = 0; j < VAULT_NAMESPACE_NATIVE_BUCKETS; ++j) {
+            char path[32];
+            snprintf(path, sizeof(path), "a/%s/%x%014u", groups[i], j, j);
+            assert(!vault_write_item(path, &key, value, sizeof(value)));
+            assert(!vault_delete_item(path));
+        }
+    }
+    /* Root, vault, bank, eight namespace directories. No bucket pairs left. */
+    assert(lfs_fs_size(&filesystem) == 22);
+    assert(!vault_write_item("a/totp/abc", &key, value, sizeof(value)));
+    assert(!vault_write_item("a/totp/abd", &key, value, sizeof(value)));
+    assert(!vault_delete_item("a/totp/abc"));
+    assert(!lfs_mkdir(&filesystem, "/vault/a/totp/b"));
+    empty_file("b/login", "cde");
+    assert(reclaim_empty_buckets());
+    assert(!reclaim_empty_buckets());
+    struct lfs_info info;
+    assert(lfs_stat(&filesystem, "/vault/a/totp/b", &info) == LFS_ERR_NOENT);
+    assert(lfs_stat(&filesystem, "/vault/b/login/c", &info) == LFS_ERR_NOENT);
+    uint8_t copy[sizeof(value)];
+    size_t size;
+    assert(!vault_read_item("a/totp/abd", &key, copy, sizeof(copy), &size));
+    assert(size == sizeof(value) && !memcmp(copy, value, size));
+    /* Simulate pre-upgrade buckets and force the ordinary write path to
+     * reclaim them. Fill directly so the fixture cannot trigger recovery. */
+    for (unsigned j = 0; j < 4; ++j) {
+        char path[NATIVE_PATH_SIZE];
+        bucket_path("b/login", j, path);
+        assert(!lfs_mkdir(&filesystem, path));
+    }
+    uint8_t filler[1024] = {1};
+    char name[16];
+    for (unsigned i = 0; ; ++i) {
+        assert(i < 256);
+        snprintf(name, sizeof(name), "fill%u", i);
+        steadkey_result rc = commit_file("piv", name, filler, sizeof(filler));
+        if (rc == STEADKEY_ERR_NO_SPACE) break;
+        assert(rc == STEADKEY_OK);
+    }
+    assert(!raw_commit("piv", name, filler, sizeof(filler)));
+    assert(lfs_stat(&filesystem, "/vault/b/login/0", &info) == LFS_ERR_NOENT);
+    assert(!vault_read_item("a/totp/abd", &key, copy, sizeof(copy), &size));
+    assert(size == sizeof(value) && !memcmp(copy, value, size));
+    assert(!lfs_unmount(&filesystem));
+    mounted = false;
+}
+
 static void check_inline_out_of_space(void)
 {
     const vault_item_key key = {0};
@@ -164,6 +223,7 @@ static void check_inline_out_of_space(void)
 int main(void)
 {
     assert(steadkey_crypto_init() == STEADKEY_OK);
+    check_bucket_reclamation();
     memset(flash, 0xff, sizeof(flash));
     geometry.block_count = block_count;
     assert(lfs_format(&filesystem, &geometry) == 0);

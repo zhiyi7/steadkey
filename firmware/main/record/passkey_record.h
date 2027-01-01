@@ -89,8 +89,6 @@ steadkey_result passkey_open_next(const passkey_record_context *storage, const p
     vault_item_cursor *cursor, passkey_credential_id *id, passkey_open_record *row);
 steadkey_result passkey_check_projection(const passkey_record_context *storage,
     const passkey_open_record *row, passkey_readonly_summary *summary);
-steadkey_result passkey_upgrade_public(const passkey_record_context *storage,
-    const passkey_open_record *row, const passkey_public_key *key);
 steadkey_result passkey_find_unique(const passkey_record_context *storage,
     const passkey_credential_id *id, const passkey_rp_query *expected_rp, passkey_item_data *out);
 /* For a generated ID, registration_rp_hash may supply the digest already

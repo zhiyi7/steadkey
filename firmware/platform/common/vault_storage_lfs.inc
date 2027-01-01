@@ -177,7 +177,7 @@ static steadkey_result raw_read(const char *ns, const char *name, void *out, siz
     return raw_read_close(&file, out, size);
 }
 
-static steadkey_result raw_commit(const char *ns, const char *name, const void *data, size_t length)
+static steadkey_result commit_file(const char *ns, const char *name, const void *data, size_t length)
 {
     char path[NATIVE_PATH_SIZE];
     steadkey_result mapped = native_path(ns, name, path);
@@ -210,6 +210,12 @@ static steadkey_result raw_delete(const char *ns, const char *name)
     if (rc) return lfs_result(rc);
     if (info.type != LFS_TYPE_REG) return STEADKEY_ERR_VAULT_NATIVE_OBJECT_TYPE_MISMATCH;
     steadkey_result result = remove_path(path);
+    if (result == STEADKEY_OK && bucketed(ns)) {
+        /* LittleFS removes only empty directories. The item deletion is
+         * already committed even if reclaiming its metadata pair fails. */
+        *strrchr(path, '/') = 0;
+        (void)lfs_remove(&filesystem, path);
+    }
     return result == STEADKEY_OK && uncommitted_file(&info) ? STEADKEY_ERR_VAULT_ITEM_NOT_FOUND : result;
 }
 
@@ -292,7 +298,44 @@ typedef struct storage_page storage_page;
 static steadkey_result raw_list(const char *ns, storage_page *page);
 static steadkey_result raw_load_frame(const char *ns, const char *name, size_t overhead,
     size_t limit, uint8_t **out, size_t *length);
+static steadkey_result raw_commit(const char *ns, const char *name, const void *data, size_t length);
 #include "vault_storage_impl.inc"
+
+/* Older builds and interrupted deletes may leave empty directories. Only
+ * sweep on space pressure, never on boot, enumeration or an uncertain write. */
+static bool reclaim_empty_buckets(void)
+{
+    bool freed = false;
+    for (char area = 'a'; area <= 'b'; ++area) {
+        for (unsigned i = 0; i < NS_BANKED_COUNT; ++i) {
+            char ns[VAULT_ITEM_NAME_BYTES + 1], path[NATIVE_PATH_SIZE];
+            snprintf(ns, sizeof(ns), "%c/%s", area, banked_namespaces[i]);
+            if (!bucketed(ns)) continue;
+            native_path(ns, NULL, path);
+            struct lfs_info info;
+            int rc = lfs_stat(&filesystem, path, &info);
+            if (rc == LFS_ERR_NOENT) continue;
+            if (rc || info.type != LFS_TYPE_DIR) return false;
+            for (unsigned j = 0; j < VAULT_NAMESPACE_NATIVE_BUCKETS; ++j) {
+                bucket_path(ns, j, path);
+                steadkey_result status = empty_directory(path, false);
+                if (status == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND ||
+                    status == STEADKEY_ERR_NAMESPACE_NOT_EMPTY) continue;
+                if (status != STEADKEY_OK || empty_directory(path, true) != STEADKEY_OK) return false;
+                freed = true;
+            }
+        }
+    }
+    return freed;
+}
+
+static steadkey_result raw_commit(const char *ns, const char *name, const void *data, size_t length)
+{
+    steadkey_result rc = commit_file(ns, name, data, length);
+    if (rc == STEADKEY_ERR_NO_SPACE && reclaim_empty_buckets())
+        rc = commit_file(ns, name, data, length);
+    return rc;
+}
 
 static steadkey_result raw_load_frame(const char *ns, const char *name, size_t overhead,
     size_t limit, uint8_t **out, size_t *length)

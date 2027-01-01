@@ -1,3 +1,4 @@
+import { checkRestoreCapacity, verifyBackupFrame } from "./backup-verify.js";
 import { hexBytes } from "./byte-format.mjs";
 import { UsbBoard } from "./usb.js";
 import { Board, bytes, text, fields, join, pinBytes, pinConfirmationArguments, unlock, setPIN, changePIN, isPINConfigured } from "./transport.js";
@@ -2511,18 +2512,6 @@ function backupFrames(file) {
     throw Error(t("备份记录不完整或超过设备容量", "Backup archive is incomplete or exceeds device capacity"));
 }
 
-async function verifyBackupFrame(key, header, sequence, frame) {
-    const aad = join(header, new Uint8Array(4));
-    new DataView(aad.buffer).setUint32(header.length, sequence);
-    const iv = header.slice(-12);
-    for (let index = 0; index < 4; index++) iv[8 + index] ^= aad[header.length + index];
-    const decoded = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: aad }, key, frame);
-    const plain = new Uint8Array(decoded);
-    const kind = plain[0];
-    plain.fill(0);
-    return kind;
-}
-
 // Backup uses the same OATH proof as the verification-code page, not the backup password.
 async function backupOATHGrant(password, required = false) {
     if (!password && !required) return undefined;
@@ -2687,14 +2676,15 @@ submit("#restore", async (form) => {
             // Authenticate the entire file before the first direct device write.
             const verifier = await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["decrypt"]);
             await verifyBackupFrame(verifier, header, 0, ciphertext.subarray(backupHeaderLength, backupHeaderLength + backupTagLength));
-            let containsOath = false;
+            const inventory = { passkeys: 0, totp: 0, pending: 0 };
             for (const [index, frame] of frames.entries()) {
                 requireVisibleTransfer(epoch);
-                const kind = await verifyBackupFrame(verifier, header, index + 1, frame);
-                containsOath ||= kind === 2;
+                await verifyBackupFrame(verifier, header, index + 1, frame, inventory);
             }
             await verifyBackupFrame(verifier, header, frames.length + 1, footer);
-            oathGrant = await backupOATHGrant(oathPassword, containsOath);
+            requireVisibleTransfer(epoch);
+            checkRestoreCapacity(inventory, lastDeviceInfo ?? await manage(20));
+            oathGrant = await backupOATHGrant(oathPassword, inventory.totp > 0);
             await confirmManage(12, [[2, await wrapBackupKey(12, key, header)], [3, header],
                 [4, ciphertext.subarray(backupHeaderLength, backupHeaderLength + backupTagLength)], ...(oathGrant ? [[98, oathGrant]] : [])],
                 t("恢复数据", "Restore backup"));
