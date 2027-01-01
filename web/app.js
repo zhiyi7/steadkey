@@ -1,3 +1,4 @@
+import { identityFields, decodeIdentity, encodeIdentity } from "./usb-identity.js";
 import { checkRestoreCapacity, verifyBackupFrame } from "./backup-verify.js";
 import { recordCountLabel, recordLimits } from "./record-count.js";
 import { hexBytes } from "./byte-format.mjs";
@@ -343,6 +344,9 @@ function render() {
 }
 
 function locked() {
+    usbIdentityDefaults = undefined;
+    $("#usb-identity-card").hidden = true;
+    $("#usb-identity").reset();
     leaveTOTPPage(false);
     itemManager.clearSession();
     board?.clearManagementIdentity();
@@ -890,6 +894,33 @@ function applyLightTimings(sequences) {
     });
 }
 
+let usbIdentityDefaults;
+
+function syncUsbIdentityDocs() {
+    $("#usb-identity-docs").href = `https://github.com/zhiyi7/steadkey/blob/main/docs/design/yubico-compatibility${isEnglish() ? "" : ".zh-CN"}.md`;
+}
+
+async function readUsbIdentity() {
+    const card = $("#usb-identity-card"), form = $("#usb-identity");
+    try {
+        const data = await manage(28);
+        const defaults = decodeIdentity(data.get(1)), overrides = decodeIdentity(data.get(2));
+        encodeIdentity(overrides, defaults);
+        usbIdentityDefaults = defaults;
+        for (const field of identityFields) {
+            form.elements[field].placeholder = defaults[field];
+            form.elements[field].value = overrides[field] ?? "";
+        }
+        syncUsbIdentityDocs();
+        card.hidden = false;
+    } catch (error) {
+        usbIdentityDefaults = undefined;
+        card.hidden = true;
+        if (error.code !== STEADKEY_STATUS_CODE.invalidCommand && error.code !== STEADKEY_STATUS_CODE.unsupported)
+            throw error;
+    }
+}
+
 async function readSettings() {
     await readDeviceInfo();
     const data = await manage(1);
@@ -910,6 +941,7 @@ async function readSettings() {
     renderBindState();
     setDevice(deviceStatusLabel(), "online");
     await readBonds();
+    await readUsbIdentity();
 }
 
 function renderBindState() {
@@ -1412,6 +1444,23 @@ async function saveConfiguration(source = "device") {
     await readSettings();
     return true;
 }
+
+$("#usb-identity-restore").addEventListener("click", () => {
+    for (const field of identityFields) $("#usb-identity").elements[field].value = "";
+});
+
+submit("#usb-identity", async (form) => {
+    if (!usbIdentityDefaults) return;
+    const values = Object.fromEntries(identityFields.map(field => [field, form.elements[field].value]));
+    let encoded;
+    try { encoded = encodeIdentity(values, usbIdentityDefaults); }
+    catch (error) {
+        throw Error(t("无效 USB 身份字段：", "Invalid USB identity field: ") + error.message);
+    }
+    await manage(29, [[2, encoded]]);
+    await readUsbIdentity();
+    status(t("USB 身份已保存，重新插拔设备后生效。", "USB identity saved. Reconnect the device to apply."));
+});
 
 submit("#settings", async () => {
     if (await saveConfiguration("device")) status(t("设备设置已保存", "Device settings saved"));
@@ -3054,6 +3103,7 @@ click("#lock", async () => {
 $("#lang-toggle").addEventListener("click", () => toggleLocale());
 
 onLocaleChange(() => {
+    syncUsbIdentityDocs();
     applyDomTranslations(document);
     syncMaintenanceNavLabel();
     // Keep selected filenames intact; only reset placeholders were refreshed by applyDomTranslations.

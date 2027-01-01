@@ -255,6 +255,7 @@ def inside_host(rp2350_oath=False, wire=False, wire_only=False):
         print(run([str(build / "steadkey_ccid_layers_host")]), flush=True)
         print(run([str(build / "steadkey_usb_local_input_host")]), flush=True)
         print(run([str(build / "steadkey_app_start_host")]), flush=True)
+        print(run([str(build / "steadkey_usb_identity_host")]), flush=True)
         print(run([str(build / "steadkey_oath_layers_host")]), flush=True)
         print(run([str(build / "steadkey_items_native_host")]), flush=True)
         print(run([str(build / "steadkey_items_no_notes_host")]), flush=True)

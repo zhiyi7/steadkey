@@ -12,6 +12,9 @@
 #include "hal/platform_runtime.h"
 #include "hal/random.h"
 #include "usecase/settings.h"
+#ifdef STEADKEY_USB_WEB
+#include "usecase/usb_identity.h"
+#endif
 #include "usecase/local_input_policy.h"
 #include "usecase/otp_slot.h"
 
@@ -73,6 +76,9 @@ steadkey_bootstrap_outcome steadkey_bootstrap_start(bool allow_crypto_failure, b
     if (!skip_vault) {
         if (entropy == STEADKEY_OK || !allow_crypto_failure) (void)steadkey_runtime_initialize();
         steadkey_load_settings();
+#ifdef STEADKEY_USB_WEB
+        if (available) steadkey_usb_identity_load();
+#endif
     }
 #ifdef STEADKEY_APP_BLE
     if (!local_buttons_start(false, STEADKEY_BLE_RADIO_HOLD_MS, STEADKEY_OTP_SLOT_2_HOLD_MS)) return STEADKEY_BOOTSTRAP_FAILED;

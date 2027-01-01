@@ -12,6 +12,10 @@ The open-source repository defaults to the test identity in [protocol/usb-identi
 
 Certain third-party clients (such as Yubico Authenticator / `ykman`) infer device capabilities from USB VID/PID, PC/SC reader names, and firmware version fields. To test interoperability with these clients on your **personal test board**, point the `STEADKEY_USB_IDENTITY_CONFIG` environment variable to a **private JSON file kept outside the repository**.
 
+## USB identity settings on the device
+
+For USB-enabled production firmware that supports identity settings, unlock the Web management page and open Device Management → USB Identity Settings. Use only identifiers you are authorized to use. Blank fields use the corresponding firmware build default; saving applies the settings on the next power cycle. Each field can be restored independently, and restoring all defaults removes the override record. The management USB identity and device serial remain fixed, so management mode remains available even if the selected identity is not recognized by a desktop client. Resetting device settings also removes identity overrides. The CCID fixture field applies only to the isolated test fixture, not the normal composite profile.
+
 ## Personal Testing Example
 
 Save this file outside the repository, for example at `~/.config/steadkey/usb-identity.json`:

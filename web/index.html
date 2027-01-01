@@ -264,6 +264,34 @@
           </div>
         </form>
 
+        <div class="card" id="usb-identity-card" hidden>
+          <div class="card-head">
+            <h2 data-i18n="device.usbIdentity.title">USB 身份设置</h2>
+            <p data-i18n="device.usbIdentity.desc">仅使用你获准使用的 USB 标识，留空则使用固件编译默认值。保存后重新插拔设备生效。管理模式不受影响。</p>
+            <a id="usb-identity-docs" href="https://github.com/zhiyi7/steadkey/blob/main/docs/design/yubico-compatibility.zh-CN.md" target="_blank" rel="noopener noreferrer" data-i18n="device.usbIdentity.docs">USB 身份说明</a>
+          </div>
+          <div class="card-body">
+            <form id="usb-identity" class="stack-sm" autocomplete="off">
+              <div class="form-grid">
+                <label class="field"><span data-i18n="device.usbIdentity.vid">VID</span><input name="vid" maxlength="6" spellcheck="false"></label>
+                <label class="field"><span data-i18n="device.usbIdentity.pid_fido">PID (FIDO)</span><input name="pid_fido" maxlength="6" spellcheck="false"></label>
+                <label class="field"><span data-i18n="device.usbIdentity.pid_fido_ccid">PID (FIDO+CCID)</span><input name="pid_fido_ccid" maxlength="6" spellcheck="false"></label>
+                <label class="field"><span data-i18n="device.usbIdentity.pid_otp_fido_ccid">PID (OTP+FIDO+CCID)</span><input name="pid_otp_fido_ccid" maxlength="6" spellcheck="false"></label>
+                <label class="field"><span data-i18n="device.usbIdentity.bcd_device">bcdDevice</span><input name="bcd_device" maxlength="6" spellcheck="false"></label>
+                <label class="field"><span data-i18n="device.usbIdentity.manufacturer">制造商</span><input name="manufacturer" maxlength="31" spellcheck="false"></label>
+                <label class="field"><span data-i18n="device.usbIdentity.product_fido">产品名 (FIDO)</span><input name="product_fido" maxlength="31" spellcheck="false"></label>
+                <label class="field"><span data-i18n="device.usbIdentity.product_fido_ccid">产品名 (FIDO+CCID)</span><input name="product_fido_ccid" maxlength="31" spellcheck="false"></label>
+                <label class="field"><span data-i18n="device.usbIdentity.product_otp_fido_ccid">产品名 (OTP+FIDO+CCID)</span><input name="product_otp_fido_ccid" maxlength="31" spellcheck="false"></label>
+                <label class="field"><span data-i18n="device.usbIdentity.ccid_fixture_name">CCID 测试名称</span><input name="ccid_fixture_name" maxlength="31" spellcheck="false"></label>
+              </div>
+              <div class="form-actions end">
+                <button type="button" id="usb-identity-restore" class="btn btn-quiet" data-i18n="device.usbIdentity.restore">恢复编译默认值</button>
+                <button type="submit" class="btn btn-primary" data-i18n="device.usbIdentity.save">保存 USB 身份</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head">
             <h2 data-i18n="device.info.title">设备信息</h2>

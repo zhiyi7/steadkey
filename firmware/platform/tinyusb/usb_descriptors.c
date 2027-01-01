@@ -1,5 +1,6 @@
 #include "hal/usb_platform.h"
 #include "steadkey_usb_identity.generated.h"
+#include "usecase/usb_identity.h"
 #include "tusb.h"
 #ifdef STEADKEY_USB_CCID
 #include "usb_ccid.h"
@@ -16,7 +17,7 @@ enum { OUT = 0x01, IN = 0x81, OTP_IN = 0x84 };
 #endif
 
 // The USB profile does not change the board serial or the CTAP AAGUID.
-static const tusb_desc_device_t device = {
+static tusb_desc_device_t device = {
     .bLength = sizeof(device), .bDescriptorType = TUSB_DESC_DEVICE, .bcdUSB = 0x0200,
     .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE, .idVendor = STEADKEY_USB_VID,
 #ifdef STEADKEY_USB_CCID_PROFILE
@@ -60,7 +61,7 @@ static const uint8_t otp_reports[] = {
 static bool web_mode;
 static const tusb_desc_device_t web_device = {
     .bLength = sizeof(web_device), .bDescriptorType = TUSB_DESC_DEVICE, .bcdUSB = 0x0200,
-    .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE, .idVendor = 0x1209, .idProduct = 0x0004,
+    .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE, .idVendor = USB_IDENTITY_MANAGEMENT_VID, .idProduct = USB_IDENTITY_MANAGEMENT_PID,
     .bcdDevice = 0x0100, .iManufacturer = 1, .iProduct = 2, .iSerialNumber = 3,
     .bNumConfigurations = 1
 };
@@ -107,6 +108,16 @@ const uint8_t *tud_descriptor_device_cb(void)
 {
 #ifdef STEADKEY_USB_WEB
     if (web_mode) return (const uint8_t *)&web_device;
+    const steadkey_usb_identity *identity = steadkey_usb_identity_active();
+    device.idVendor = identity->vid;
+    device.bcdDevice = identity->bcd_device;
+#if defined(STEADKEY_USB_CCID_PROFILE) && defined(STEADKEY_USB_OTP)
+    device.idProduct = identity->pid_otp_fido_ccid;
+#elif defined(STEADKEY_USB_CCID_PROFILE)
+    device.idProduct = identity->pid_fido_ccid;
+#else
+    device.idProduct = identity->pid_fido;
+#endif
 #endif
     return (const uint8_t *)&device;
 }
@@ -148,6 +159,19 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
     } else
 #endif
     switch (index) {
+#ifdef STEADKEY_USB_WEB
+        case 1: value = steadkey_usb_identity_active()->manufacturer; break;
+#if defined(STEADKEY_USB_CCID_PROFILE) && defined(STEADKEY_USB_OTP)
+        case 2: case 4: value = steadkey_usb_identity_active()->product_otp_fido_ccid; break;
+#elif defined(STEADKEY_USB_CCID_PROFILE)
+        case 2: case 4: value = steadkey_usb_identity_active()->product_fido_ccid; break;
+#else
+        case 2: value = steadkey_usb_identity_active()->product_fido; break;
+#ifdef STEADKEY_USB_CCID
+        case 4: value = steadkey_usb_identity_active()->ccid_fixture_name; break;
+#endif
+#endif
+#else
 #ifdef STEADKEY_USB_CCID_PROFILE
         case 1: value = STEADKEY_USB_MANUFACTURER; break;
 #ifdef STEADKEY_USB_OTP
@@ -164,6 +188,8 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
         case 4: value = STEADKEY_USB_CCID_FIXTURE_NAME; break;
 #endif
 #endif
+
+#endif /* STEADKEY_USB_WEB */
         case 3: {
             uint32_t number = usb_device_serial();
             serial[8] = '\0';

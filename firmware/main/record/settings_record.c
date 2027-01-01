@@ -11,7 +11,7 @@ static const char *const names[] = {
     "wireless_on", "keyboard_peer",
     "light_pairing", "light_pair_ok", "light_pair_to", "light_waiting",
     "light_auth_fail", "light_cred_save", "light_manage", "light_success",
-    "light_pin_lock", "light_pin_entry", "usb_apps"
+    "light_pin_lock", "light_pin_entry", "usb_apps", "usb_identity"
 };
 
 static bool setting_path(const char *key, char path[PATH_SIZE])

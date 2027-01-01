@@ -122,6 +122,10 @@ static inline uint16_t steadkey_private_error_context_mask_for(const char *statu
 #define STEADKEY_PRIVATE_BUSINESS_SETTINGS_WRITE 2
 #define STEADKEY_PRIVATE_OP_SETTINGS_PINCACHE_WRITE "settings.pinCache.write"
 #define STEADKEY_PRIVATE_BUSINESS_SETTINGS_PINCACHE_WRITE 23
+#define STEADKEY_PRIVATE_OP_SETTINGS_USBIDENTITY_READ "settings.usbIdentity.read"
+#define STEADKEY_PRIVATE_BUSINESS_SETTINGS_USBIDENTITY_READ 28
+#define STEADKEY_PRIVATE_OP_SETTINGS_USBIDENTITY_WRITE "settings.usbIdentity.write"
+#define STEADKEY_PRIVATE_BUSINESS_SETTINGS_USBIDENTITY_WRITE 29
 #define STEADKEY_PRIVATE_OP_DEVICE_INFO "device.info"
 #define STEADKEY_PRIVATE_BUSINESS_DEVICE_INFO 20
 #define STEADKEY_PRIVATE_OP_DEVICE_BONDS_LIST "device.bonds.list"
@@ -235,6 +239,8 @@ static const steadkey_private_operation_definition steadkey_private_operations[]
     {"device.reset.status", "manage", 54, 66, -1, 4096, 4096},
     {"settings.write", "manage", 2, 66, -1, 4096, 4096},
     {"settings.pinCache.write", "manage", 23, 66, -1, 4096, 4096},
+    {"settings.usbIdentity.read", "manage", 28, 66, -1, 4096, 4096},
+    {"settings.usbIdentity.write", "manage", 29, 66, -1, 4096, 4096},
     {"device.info", "manage", 20, 66, -1, 4096, 4096},
     {"device.bonds.list", "manage", 21, 66, -1, 4096, 4096},
     {"device.bonds.delete", "manage", 22, 66, -1, 4096, 4096},

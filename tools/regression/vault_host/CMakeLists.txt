@@ -253,3 +253,10 @@ foreach(target steadkey_otp_slot_native_host steadkey_usb_otp_wire_host steadkey
         steadkey_usb_local_input_host steadkey_private_protocol_host steadkey_ctap_ppuat_host)
     target_sources(${target} PRIVATE button_owner_stub.c)
 endforeach()
+
+add_executable(steadkey_usb_identity_host usb_identity_test.c ../../../firmware/main/usecase/usb_identity.c)
+target_include_directories(steadkey_usb_identity_host PRIVATE ../../../firmware/main)
+target_compile_definitions(steadkey_usb_identity_host PRIVATE STEADKEY_USB_WEB=1)
+target_compile_options(steadkey_usb_identity_host PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+include("../../../firmware/cmake/usb-identity.cmake")
+steadkey_configure_usb_identity(steadkey_usb_identity_host)

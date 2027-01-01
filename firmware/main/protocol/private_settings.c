@@ -9,6 +9,9 @@
 #include "hal/platform_runtime.h"
 #include "usecase/device.h"
 #include "usecase/settings.h"
+#ifdef STEADKEY_USB_WEB
+#include "usecase/usb_identity.h"
+#endif
 #include "usecase/shortcut.h"
 #include "usecase/device_reset.h"
 #include "bootstrap.h"
@@ -229,11 +232,25 @@ uint8_t steadkey_private_settings_request(cbor_item args, cbor_writer *reply, co
     const cbor_item op = cbor_key(args, 1), slot = cbor_key(args, 2);
     if (!op.encoded || op.type != 0) return INVALID;
     if (steadkey_runtime_read_only() && op.value != STEADKEY_PRIVATE_BUSINESS_SETTINGS_READ &&
+        op.value != STEADKEY_PRIVATE_BUSINESS_SETTINGS_USBIDENTITY_READ &&
         op.value != STEADKEY_PRIVATE_BUSINESS_SHORTCUT_READ && op.value != STEADKEY_PRIVATE_BUSINESS_DEVICE_INFO &&
         op.value != STEADKEY_PRIVATE_BUSINESS_DEVICE_BONDS_LIST) return STEADKEY_PRIVATE_STATUS_STORAGEREADONLY;
     switch (op.value) {
     case STEADKEY_PRIVATE_BUSINESS_SETTINGS_READ: show_settings(reply); return MNG_OK;
     case STEADKEY_PRIVATE_BUSINESS_SETTINGS_WRITE: return save_settings(args);
+#ifdef STEADKEY_USB_WEB
+    case STEADKEY_PRIVATE_BUSINESS_SETTINGS_USBIDENTITY_READ: {
+        uint8_t defaults[USB_IDENTITY_BYTES], overrides[USB_IDENTITY_BYTES];
+        steadkey_usb_identity_read(defaults, overrides);
+        cbor_head(reply, 5, 2);
+        cbor_int(reply, 1); cbor_bytes(reply, defaults, sizeof(defaults));
+        cbor_int(reply, 2); cbor_bytes(reply, overrides, sizeof(overrides));
+        return MNG_OK;
+    }
+    case STEADKEY_PRIVATE_BUSINESS_SETTINGS_USBIDENTITY_WRITE:
+        if (!slot.encoded || slot.type != 2 || slot.length != USB_IDENTITY_BYTES) return INVALID;
+        return steadkey_item_status(steadkey_usb_identity_write(slot.data, slot.length));
+#endif
     case STEADKEY_PRIVATE_BUSINESS_SETTINGS_PINCACHE_WRITE: {
         steadkey_settings next = steadkey_config;
         const int32_t previous = next.pin_cache_seconds;

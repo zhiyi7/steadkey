@@ -639,6 +639,87 @@ def run_settings_roundtrip(client):
     print(f"PASS settings round-trip and restore (name={old_name!r}, click_ms={old_click}, key_ms={old_key})", flush=True)
 
 
+def run_usb_identity_roundtrip(client, serial):
+    before = client.mgmt("settings.usbIdentity.read")
+    defaults, overrides = before.get(1), before.get(2)
+    verify(isinstance(defaults, bytes) and len(defaults) == 173 and defaults[:3] == b"\x01\xff\x03",
+           "Invalid USB identity build defaults")
+    verify(isinstance(overrides, bytes) and len(overrides) == 173 and overrides[0] == 1,
+           "Invalid USB identity overrides")
+    candidate = bytearray(overrides)
+    candidate[1] |= 1 << 5
+    candidate[13:45] = b"SteadKey Test".ljust(32, b"\0")
+    try:
+        invalid = bytearray(candidate)
+        invalid[13] = 0x7f
+        try:
+            client.mgmt("settings.usbIdentity.write", {2: bytes(invalid)})
+            raise AssertionError("Invalid USB identity string accepted")
+        except StatusError as exc:
+            verify(exc.status == "invalidArgument", f"Expected invalidArgument, got {exc}")
+        verify(client.mgmt("settings.usbIdentity.read") == before, "Invalid write changed settings")
+        client.mgmt("settings.usbIdentity.write", {2: bytes(candidate)})
+        mid = client.mgmt("settings.usbIdentity.read")
+        verify(mid.get(1) == defaults and mid.get(2) == bytes(candidate), "USB identity write mismatch")
+        verify(len(find_management_devices(serial=serial)) == 1, "USB management identity changed during session")
+    finally:
+        client.mgmt("settings.usbIdentity.write", {2: overrides})
+    verify(client.mgmt("settings.usbIdentity.read") == before, "USB identity restore mismatch")
+    print("PASS USB identity validation, persistent round-trip and restore; reset not performed", flush=True)
+
+
+@contextlib.contextmanager
+def authenticated_usb(serial, pin, timeout):
+    info = wait_for_management(serial, timeout=timeout)
+    client = UsbMgmtClient.open_path(info["path"])
+    try:
+        client.open()
+        client.hello()
+        client.handshake()
+        client.login_with_pin(pin, touch_timeout=timeout)
+        yield client
+    finally:
+        client.close(send_close=True)
+
+
+def run_usb_identity_reboot(serial, pin, products, timeout):
+    """Explicit isolated-board test; never changes VID/PID or credential data."""
+    daily = find_daily_devices(serial, products=products)
+    verify(len(daily) == 1, "Daily USB identity is not uniquely identifiable")
+    original = daily[0].get("manufacturer_string")
+    candidate_name = "SteadKey Test" if original != "SteadKey Test" else "SteadKey Test 2"
+    before = None
+    def check_enumerated(expected):
+        verify(wait_for_daily(serial, products, timeout), "Daily FIDO interface unavailable after reset")
+        entries = find_daily_devices(serial, products=products)
+        verify(len(entries) == 1 and entries[0].get("manufacturer_string") == expected,
+               "Re-enumerated manufacturer does not match expected USB identity")
+    try:
+        with authenticated_usb(serial, pin, timeout) as client:
+            before = client.mgmt("settings.usbIdentity.read")
+            baseline_info = cbor2.loads(client.send("ctap.forward", {"request": b"\x04"})[1:])
+            candidate = bytearray(before[2])
+            candidate[1] |= 1 << 5
+            candidate[13:45] = candidate_name.encode().ljust(32, b"\0")
+            client.mgmt("settings.usbIdentity.write", {2: bytes(candidate)})
+        check_enumerated(original)  # CLOSE alone must not apply pending settings.
+        input("Press RESET or reconnect the isolated test board, then press Enter: ")
+        check_enumerated(candidate_name)
+        with authenticated_usb(serial, pin, timeout) as client:
+            verify(client.mgmt("settings.usbIdentity.read")[2] == bytes(candidate), "Override lost on reboot")
+            info = cbor2.loads(client.send("ctap.forward", {"request": b"\x04"})[1:])
+            verify(info.get(3) == baseline_info.get(3), "USB identity change altered AAGUID")
+    finally:
+        if before is not None:
+            print("RESTORE original USB identity; follow management prompts even if verification failed.", flush=True)
+            with authenticated_usb(serial, pin, timeout) as client:
+                client.mgmt("settings.usbIdentity.write", {2: before[2]})
+                verify(client.mgmt("settings.usbIdentity.read") == before, "Original stored USB identity not restored")
+            input("Press RESET or reconnect again to restore the original USB identity, then press Enter: ")
+            check_enumerated(original)
+    print("PASS USB identity reboot/re-enumeration, stable serial and AAGUID, management recovery and restore", flush=True)
+
+
 def run_item_checks(client, touch_timeout, *, check_crud):
     caps = client.mgmt("item.capabilities")
     kinds = advertised_item_kinds(caps)
@@ -780,6 +861,8 @@ def run_live(args):
             verify_device_info(dev_info)
             print(f"PASS device.info (format={dev_info[22]}, pk_cap={dev_info[23]}, storage={dev_info[35]})", flush=True)
             run_settings_roundtrip(client)
+            if args.test_usb_identity:
+                run_usb_identity_roundtrip(client, args.serial)
             run_item_checks(client, args.wait_timeout, check_crud=args.test_items)
             pk = client.mgmt("passkey.list", {2: 0})
             verify(isinstance(pk, dict) and isinstance(pk.get(1), list), "Invalid passkey.list response")
@@ -806,6 +889,9 @@ def run_live(args):
     verify(wait_for_management_gone(args.serial, timeout=6), "Management HID did not disappear after CLOSE")
     verify(wait_for_daily(args.serial, products=products, timeout=10), "Daily FIDO HID did not reappear after CLOSE")
     print("PASS CLOSE restored daily USB interface", flush=True)
+    if args.test_usb_identity_reboot:
+        verify(bool(pin), "USB identity reboot regression requires management login")
+        run_usb_identity_reboot(args.serial, pin, products, args.wait_timeout)
 
 
 class FakeHidDevice:
@@ -902,6 +988,8 @@ def build_parser():
     parser.add_argument("--serial", help="8-digit application USB serial number")
     parser.add_argument("--pin", help="management PIN (defaults to interactive prompt; use test PIN 1111)")
     parser.add_argument("--no-login", action="store_true", help="skip authenticated checks after PIN-entry tests")
+    parser.add_argument("--test-usb-identity", action="store_true", help="explicitly test and restore USB identity settings without rebooting")
+    parser.add_argument("--test-usb-identity-reboot", action="store_true", help="isolated board only: test manual reset and management recovery, then restore settings")
     parser.add_argument("--test-items", action="store_true", help="run multi-record CRUD for an advertised item kind")
     parser.add_argument("--wait-timeout", type=int, default=120)
     return parser
@@ -909,10 +997,12 @@ def build_parser():
 
 def validate_args(parser, args):
     if args.self_test:
-        if args.serial or args.pin or args.test_items or args.no_login:
+        if args.serial or args.pin or args.test_items or args.test_usb_identity or args.test_usb_identity_reboot or args.no_login:
             parser.error("--self-test does not accept device or test options")
     elif not args.serial:
         parser.error("--serial is required for hardware runs (or pass --self-test)")
+    if args.test_usb_identity_reboot and args.no_login:
+        parser.error("USB identity reboot regression requires management login")
 
 
 def main():

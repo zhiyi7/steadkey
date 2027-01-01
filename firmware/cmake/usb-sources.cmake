@@ -2,6 +2,7 @@
 set(main "${CMAKE_CURRENT_LIST_DIR}/../main")
 set(steadkey_tinyusb_adapters "${CMAKE_CURRENT_LIST_DIR}/../platform/tinyusb")
 set(STEADKEY_USB_BASE_SOURCES
+    "${main}/usecase/usb_identity.c"
     "${steadkey_tinyusb_adapters}/usb_descriptors.c"
     "${main}/transport/usb.c"
     "${main}/protocol/usb_dispatch.c"

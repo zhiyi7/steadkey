@@ -1078,6 +1078,67 @@
         ],
         "additionalFields": "must not be sent unless stated by the operation"
       },
+      "settings.usbIdentity.read": {
+        "type": "map",
+        "maxEntries": 33,
+        "fields": [
+          {
+            "key": 1,
+            "type": "uint",
+            "required": true,
+            "const": 28
+          },
+          {
+            "key": 97,
+            "type": "bytes",
+            "required": true,
+            "exactBytes": 16,
+            "meaning": "current management identity token bound to the encrypted private session"
+          },
+          {
+            "key": 99,
+            "type": "bytes",
+            "required": true,
+            "exactBytes": 32,
+            "meaning": "management token"
+          }
+        ],
+        "additionalFields": "must not be sent unless stated by the operation"
+      },
+      "settings.usbIdentity.write": {
+        "type": "map",
+        "maxEntries": 33,
+        "fields": [
+          {
+            "key": 1,
+            "type": "uint",
+            "required": true,
+            "const": 29
+          },
+          {
+            "key": 2,
+            "type": "bytes",
+            "required": true,
+            "exactBytes": 173,
+            "meaning": "Versioned USB identity override record; absent field bits use firmware defaults"
+          },
+          {
+            "key": 97,
+            "type": "bytes",
+            "required": true,
+            "exactBytes": 16,
+            "meaning": "current management identity token bound to the encrypted private session"
+          },
+          {
+            "key": 99,
+            "type": "bytes",
+            "required": true,
+            "exactBytes": 32,
+            "meaning": "management token"
+          }
+        ],
+        "additionalFields": "must not be sent unless stated by the operation"
+      },
       "device.info": {
         "type": "map",
         "maxEntries": 33,
@@ -2815,6 +2876,21 @@
           }
         }
       },
+      "usbIdentityResult": {
+        "type": "map",
+        "fields": {
+          "1": {
+            "type": "bytes",
+            "exactBytes": 173,
+            "meaning": "Compile-time USB identity defaults"
+          },
+          "2": {
+            "type": "bytes",
+            "exactBytes": 173,
+            "meaning": "Stored USB identity overrides and presence mask"
+          }
+        }
+      },
       "bondsResult": {
         "type": "map",
         "fields": {
@@ -3167,6 +3243,16 @@
         "resultSchema": "managementStatus",
         "outcomeMayBeUnknownOnTransportFailure": true
       },
+      "settings.usbIdentity.read": {
+        "argsSchema": "settings.usbIdentity.read",
+        "resultSchema": "usbIdentityResult",
+        "outcomeMayBeUnknownOnTransportFailure": false
+      },
+      "settings.usbIdentity.write": {
+        "argsSchema": "settings.usbIdentity.write",
+        "resultSchema": "managementStatus",
+        "outcomeMayBeUnknownOnTransportFailure": true
+      },
       "device.info": {
         "argsSchema": "device.info",
         "resultSchema": "deviceInfoResult",
@@ -3498,6 +3584,22 @@
         "stage": 1,
         "handler": "manage",
         "businessOperation": 23,
+        "internalRoute": 66,
+        "auth": "management"
+      },
+      {
+        "name": "settings.usbIdentity.read",
+        "stage": 1,
+        "handler": "manage",
+        "businessOperation": 28,
+        "internalRoute": 66,
+        "auth": "management"
+      },
+      {
+        "name": "settings.usbIdentity.write",
+        "stage": 1,
+        "handler": "manage",
+        "businessOperation": 29,
         "internalRoute": 66,
         "auth": "management"
       },
