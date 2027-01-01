@@ -15,6 +15,9 @@ enum { OUT = 0x01, IN = 0x81, OTP_IN = 0x84 };
     defined(STEADKEY_OATH_FIXTURE) || defined(STEADKEY_PIV_FIXTURE) || defined(STEADKEY_OPENPGP_FIXTURE)
 #define STEADKEY_USB_CCID_PROFILE 1
 #endif
+#if defined(STEADKEY_USB_WEB) && (!defined(STEADKEY_USB_CCID_PROFILE) || !defined(STEADKEY_USB_OTP))
+#error Web USB identity settings require the full composite USB profile
+#endif
 
 // The USB profile does not change the board serial or the CTAP AAGUID.
 static tusb_desc_device_t device = {
@@ -111,13 +114,7 @@ const uint8_t *tud_descriptor_device_cb(void)
     const steadkey_usb_identity *identity = steadkey_usb_identity_active();
     device.idVendor = identity->vid;
     device.bcdDevice = identity->bcd_device;
-#if defined(STEADKEY_USB_CCID_PROFILE) && defined(STEADKEY_USB_OTP)
-    device.idProduct = identity->pid_otp_fido_ccid;
-#elif defined(STEADKEY_USB_CCID_PROFILE)
-    device.idProduct = identity->pid_fido_ccid;
-#else
-    device.idProduct = identity->pid_fido;
-#endif
+    device.idProduct = identity->pid;
 #endif
     return (const uint8_t *)&device;
 }
@@ -161,16 +158,7 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
     switch (index) {
 #ifdef STEADKEY_USB_WEB
         case 1: value = steadkey_usb_identity_active()->manufacturer; break;
-#if defined(STEADKEY_USB_CCID_PROFILE) && defined(STEADKEY_USB_OTP)
-        case 2: case 4: value = steadkey_usb_identity_active()->product_otp_fido_ccid; break;
-#elif defined(STEADKEY_USB_CCID_PROFILE)
-        case 2: case 4: value = steadkey_usb_identity_active()->product_fido_ccid; break;
-#else
-        case 2: value = steadkey_usb_identity_active()->product_fido; break;
-#ifdef STEADKEY_USB_CCID
-        case 4: value = steadkey_usb_identity_active()->ccid_fixture_name; break;
-#endif
-#endif
+        case 2: case 4: value = steadkey_usb_identity_active()->product; break;
 #else
 #ifdef STEADKEY_USB_CCID_PROFILE
         case 1: value = STEADKEY_USB_MANUFACTURER; break;

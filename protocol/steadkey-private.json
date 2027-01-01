@@ -1119,8 +1119,8 @@
             "key": 2,
             "type": "bytes",
             "required": true,
-            "exactBytes": 173,
-            "meaning": "Versioned USB identity override record; absent field bits use firmware defaults"
+            "exactBytes": 72,
+            "meaning": "Versioned full-profile USB identity record (VID, PID, bcdDevice, manufacturer, product); absent field bits use firmware defaults"
           },
           {
             "key": 97,
@@ -2881,12 +2881,12 @@
         "fields": {
           "1": {
             "type": "bytes",
-            "exactBytes": 173,
+            "exactBytes": 72,
             "meaning": "Compile-time USB identity defaults"
           },
           "2": {
             "type": "bytes",
-            "exactBytes": 173,
+            "exactBytes": 72,
             "meaning": "Stored USB identity overrides and presence mask"
           }
         }

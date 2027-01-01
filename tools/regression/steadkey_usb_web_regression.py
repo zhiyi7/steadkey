@@ -642,21 +642,24 @@ def run_settings_roundtrip(client):
 def run_usb_identity_roundtrip(client, serial):
     before = client.mgmt("settings.usbIdentity.read")
     defaults, overrides = before.get(1), before.get(2)
-    verify(isinstance(defaults, bytes) and len(defaults) == 173 and defaults[:3] == b"\x01\xff\x03",
+    verify(isinstance(defaults, bytes) and len(defaults) == 72 and defaults[:2] == b"\x01\x1f",
            "Invalid USB identity build defaults")
-    verify(isinstance(overrides, bytes) and len(overrides) == 173 and overrides[0] == 1,
+    verify(isinstance(overrides, bytes) and len(overrides) == 72 and overrides[0] == 1,
            "Invalid USB identity overrides")
     candidate = bytearray(overrides)
-    candidate[1] |= 1 << 5
-    candidate[13:45] = b"SteadKey Test".ljust(32, b"\0")
+    candidate[1] |= 1 << 3
+    candidate[8:40] = b"SteadKey Test".ljust(32, b"\0")
     try:
         invalid = bytearray(candidate)
-        invalid[13] = 0x7f
-        try:
-            client.mgmt("settings.usbIdentity.write", {2: bytes(invalid)})
-            raise AssertionError("Invalid USB identity string accepted")
-        except StatusError as exc:
-            verify(exc.status == "invalidArgument", f"Expected invalidArgument, got {exc}")
+        invalid[8] = 0x7f
+        extra_field = bytearray(candidate)
+        extra_field[1] |= 1 << 5
+        for args in ({2: bytes(invalid)}, {2: bytes(extra_field)}, {2: bytes(173)}, {2: bytes(candidate), 3: 1}):
+            try:
+                client.mgmt("settings.usbIdentity.write", args)
+                raise AssertionError("Invalid or unused USB identity field accepted")
+            except StatusError as exc:
+                verify(exc.status == "invalidArgument", f"Expected invalidArgument, got {exc}")
         verify(client.mgmt("settings.usbIdentity.read") == before, "Invalid write changed settings")
         client.mgmt("settings.usbIdentity.write", {2: bytes(candidate)})
         mid = client.mgmt("settings.usbIdentity.read")
@@ -699,8 +702,8 @@ def run_usb_identity_reboot(serial, pin, products, timeout):
             before = client.mgmt("settings.usbIdentity.read")
             baseline_info = cbor2.loads(client.send("ctap.forward", {"request": b"\x04"})[1:])
             candidate = bytearray(before[2])
-            candidate[1] |= 1 << 5
-            candidate[13:45] = candidate_name.encode().ljust(32, b"\0")
+            candidate[1] |= 1 << 3
+            candidate[8:40] = candidate_name.encode().ljust(32, b"\0")
             client.mgmt("settings.usbIdentity.write", {2: bytes(candidate)})
         check_enumerated(original)  # CLOSE alone must not apply pending settings.
         input("Press RESET or reconnect the isolated test board, then press Enter: ")

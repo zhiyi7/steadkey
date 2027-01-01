@@ -240,6 +240,7 @@ uint8_t steadkey_private_settings_request(cbor_item args, cbor_writer *reply, co
     case STEADKEY_PRIVATE_BUSINESS_SETTINGS_WRITE: return save_settings(args);
 #ifdef STEADKEY_USB_WEB
     case STEADKEY_PRIVATE_BUSINESS_SETTINGS_USBIDENTITY_READ: {
+        if (args.value != 3) return INVALID;
         uint8_t defaults[USB_IDENTITY_BYTES], overrides[USB_IDENTITY_BYTES];
         steadkey_usb_identity_read(defaults, overrides);
         cbor_head(reply, 5, 2);
@@ -248,7 +249,7 @@ uint8_t steadkey_private_settings_request(cbor_item args, cbor_writer *reply, co
         return MNG_OK;
     }
     case STEADKEY_PRIVATE_BUSINESS_SETTINGS_USBIDENTITY_WRITE:
-        if (!slot.encoded || slot.type != 2 || slot.length != USB_IDENTITY_BYTES) return INVALID;
+        if (args.value != 4 || !slot.encoded || slot.type != 2 || slot.length != USB_IDENTITY_BYTES) return INVALID;
         return steadkey_item_status(steadkey_usb_identity_write(slot.data, slot.length));
 #endif
     case STEADKEY_PRIVATE_BUSINESS_SETTINGS_PINCACHE_WRITE: {

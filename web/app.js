@@ -346,6 +346,7 @@ function render() {
 function locked() {
     usbIdentityDefaults = undefined;
     $("#usb-identity-card").hidden = true;
+    $("#usb-identity-nav").hidden = true;
     $("#usb-identity").reset();
     leaveTOTPPage(false);
     itemManager.clearSession();
@@ -901,7 +902,7 @@ function syncUsbIdentityDocs() {
 }
 
 async function readUsbIdentity() {
-    const card = $("#usb-identity-card"), form = $("#usb-identity");
+    const card = $("#usb-identity-card"), form = $("#usb-identity"), nav = $("#usb-identity-nav");
     try {
         const data = await manage(28);
         const defaults = decodeIdentity(data.get(1)), overrides = decodeIdentity(data.get(2));
@@ -913,9 +914,13 @@ async function readUsbIdentity() {
         }
         syncUsbIdentityDocs();
         card.hidden = false;
+        nav.hidden = false;
+        if (location.hash === nav.hash) selectPanel();
     } catch (error) {
         usbIdentityDefaults = undefined;
         card.hidden = true;
+        nav.hidden = true;
+        if (location.hash === nav.hash) selectPanel();
         if (error.code !== STEADKEY_STATUS_CODE.invalidCommand && error.code !== STEADKEY_STATUS_CODE.unsupported)
             throw error;
     }

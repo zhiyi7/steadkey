@@ -5,17 +5,16 @@
 #include <stdint.h>
 #include "steadkey_errors.h"
 
-/* Settings record and management wire format share this versioned layout.
+/* The full production USB profile uses these five runtime fields.
+ * Settings record and management wire format share this versioned layout.
  * A bit in the mask selects an override; otherwise the build default applies. */
-enum { USB_IDENTITY_NUMBERS = 5, USB_IDENTITY_STRINGS = 5, USB_IDENTITY_STRING_BYTES = 32,
-    USB_IDENTITY_BYTES = 3 + USB_IDENTITY_NUMBERS * 2 + USB_IDENTITY_STRINGS * USB_IDENTITY_STRING_BYTES,
+enum { USB_IDENTITY_NUMBERS = 3, USB_IDENTITY_STRINGS = 2, USB_IDENTITY_STRING_BYTES = 32,
+    USB_IDENTITY_BYTES = 2 + USB_IDENTITY_NUMBERS * 2 + USB_IDENTITY_STRINGS * USB_IDENTITY_STRING_BYTES,
     USB_IDENTITY_MANAGEMENT_VID = 0x1209, USB_IDENTITY_MANAGEMENT_PID = 0x0004 };
 
 typedef struct {
-    uint16_t vid, pid_fido, pid_fido_ccid, pid_otp_fido_ccid, bcd_device;
-    char manufacturer[USB_IDENTITY_STRING_BYTES], product_fido[USB_IDENTITY_STRING_BYTES],
-        product_fido_ccid[USB_IDENTITY_STRING_BYTES], product_otp_fido_ccid[USB_IDENTITY_STRING_BYTES],
-        ccid_fixture_name[USB_IDENTITY_STRING_BYTES];
+    uint16_t vid, pid, bcd_device;
+    char manufacturer[USB_IDENTITY_STRING_BYTES], product[USB_IDENTITY_STRING_BYTES];
 } steadkey_usb_identity;
 
 /* Pure decoding, used for both persistent records and untrusted requests. */

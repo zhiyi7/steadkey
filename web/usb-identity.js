@@ -1,9 +1,6 @@
 // Keep this explicitly serialized v1 record in sync with usecase/usb_identity.c.
-export const identityFields = Object.freeze([
-    "vid", "pid_fido", "pid_fido_ccid", "pid_otp_fido_ccid", "bcd_device", "manufacturer",
-    "product_fido", "product_fido_ccid", "product_otp_fido_ccid", "ccid_fixture_name",
-]);
-const numberCount = 5, fieldBytes = 32, numberOffset = 3, stringOffset = 13;
+export const identityFields = Object.freeze(["vid", "pid", "bcd_device", "manufacturer", "product"]);
+const numberCount = 3, fieldBytes = 32, numberOffset = 2, stringOffset = 8;
 const allFields = (1 << identityFields.length) - 1;
 export const USB_IDENTITY_BYTES = stringOffset + (identityFields.length - numberCount) * fieldBytes;
 const hex = value => `0x${value.toString(16).padStart(4, "0").toUpperCase()}`;
@@ -21,17 +18,20 @@ export function decodeIdentity(data) {
     if (!(data instanceof Uint8Array) || data.length !== USB_IDENTITY_BYTES || data[0] !== 1)
         throw Error("USB identity record");
     const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    const mask = view.getUint16(1, true);
+    const mask = data[1];
     if (mask & ~allFields) throw Error("USB identity mask");
     const out = {};
     for (const [i, field] of identityFields.entries()) {
-        if (!(mask & (1 << i))) continue;
+        const present = Boolean(mask & (1 << i));
         if (i < numberCount) {
-            out[field] = hex(view.getUint16(numberOffset + i * 2, true));
+            const number = view.getUint16(numberOffset + i * 2, true);
+            if (!present) { if (number) throw Error(field); continue; }
+            out[field] = hex(number);
             parseNumber(out[field], i);
         } else {
             const start = stringOffset + (i - numberCount) * fieldBytes;
             const fieldData = data.subarray(start, start + fieldBytes);
+            if (!present) { if (fieldData.some(byte => byte)) throw Error(field); continue; }
             const end = fieldData.indexOf(0);
             if (end < 1 || fieldData.subarray(end).some(byte => byte)) throw Error(field);
             out[field] = String.fromCharCode(...fieldData.subarray(0, end));
@@ -42,6 +42,7 @@ export function decodeIdentity(data) {
 }
 
 export function encodeIdentity(overrides, defaults) {
+    for (const field of Object.keys(overrides)) if (!identityFields.includes(field)) throw Error(field);
     const data = new Uint8Array(USB_IDENTITY_BYTES);
     const view = new DataView(data.buffer);
     const effective = [];
@@ -60,10 +61,8 @@ export function encodeIdentity(overrides, defaults) {
         }
         if (value) mask |= 1 << i;
     }
-    const [vid, ...rest] = effective;
-    const pids = rest.slice(0, 3);
-    if (vid === 0x1209 && pids.includes(0x0004)) throw Error("management identity");
-    if (new Set(pids).size !== pids.length) throw Error("duplicate product IDs");
-    view.setUint16(1, mask, true);
+    const [vid, pid] = effective;
+    if (vid === 0x1209 && pid === 0x0004) throw Error("management identity");
+    data[1] = mask;
     return data;
 }
