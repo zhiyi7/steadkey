@@ -15,7 +15,7 @@
 
 ### 五项字段参考与开源测试身份
 
-这两个配置对应同一种完整的 USB 接口组合（OTP、FIDO 和 CCID）。下表中的第三方参考身份仅用于已获授权的个人互操作性测试；公开版采用右列开源测试身份。
+这两个配置对应同一种完整的 USB 接口组合（OTP、FIDO 和 CCID）。下表中的第三方参考身份仅供个人进行 Yubico 管理软件互操作性测试，参数参考 Yubico 官方公开的 [USB 接口说明](https://docs.yubico.com/yesdk/users-manual/yubikey-reference/transports/overview.html)与[固件版本资料](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-firmware-overview.html)；公开版采用右列开源测试身份。
 
 | Web 设置项 | 个人互操作性测试参考 | SteadKey 开源测试身份 |
 | --- | --- | --- |

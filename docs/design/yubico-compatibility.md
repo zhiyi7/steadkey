@@ -15,7 +15,7 @@ Starting with v1.2.2, production firmware supports on-device USB identity settin
 
 ### Five-field reference and SteadKey open-source test identity
 
-Both configurations refer to the full USB interface combination (OTP, FIDO and CCID). The third-party reference is for authorized personal interoperability testing only; public firmware uses the SteadKey open-source test identity in the right column.
+Both configurations refer to the full USB interface combination (OTP, FIDO and CCID). The third-party reference is intended solely for personal interoperability testing with Yubico management software, based on Yubico’s publicly available [USB interface documentation](https://docs.yubico.com/yesdk/users-manual/yubikey-reference/transports/overview.html) and [firmware overview](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-firmware-overview.html); public firmware uses the SteadKey open-source test identity in the right column.
 
 | Web setting | Personal interoperability test reference | SteadKey open-source test identity |
 | --- | --- | --- |
