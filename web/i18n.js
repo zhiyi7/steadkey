@@ -209,7 +209,7 @@ export const TRANSLATIONS = Object.freeze({
         "pin.about.li1": "解锁管理会话，也能在浏览器要求时用于设备身份验证。",
         "pin.about.li2": "设备只保存验证记录，不会保存 PIN 原文。",
         "pin.about.li3": "复位会锁定凭据存储，PIN 和配对记录都会保留。",
-        "pin.about.li4": "忘记 PIN 后可从加密备份恢复数据，请保存备份文件和密码。",
+        "pin.about.li4": "忘记 PIN 后，重新初始化设备并设置新 PIN，即可恢复加密备份中包含的数据。请保存备份文件和密码。",
         "pin.about.note": "PIN 走的是标准设备验证流程。网页不会把它保存到浏览器或写入磁盘。",
 
         "passkey.eyebrow": "数据",
@@ -274,7 +274,7 @@ export const TRANSLATIONS = Object.freeze({
         "backup.config.import.desc": "选择文件后会先填入表单预览，点「保存设置」或「保存灯效」才会写入。",
         "backup.config.import.pick": "选择配置文件",
         "backup.data.title": "数据备份和恢复",
-        "backup.data.desc": "数据包括通行密钥、验证码种子、快捷输入文本、登录凭据、支付卡和安全笔记；不包含设备名称、灯效、按键设置、PIN、蓝牙配对以及硬件绑定的 USB 卡应用。",
+        "backup.data.desc": "数据包括驻留通行密钥、FIDO2 大型数据块、验证码种子、快捷输入文本、登录凭据、支付卡和安全笔记；不包含设备名称、灯效、按键设置、PIN、蓝牙配对以及硬件绑定的凭据。",
         "backup.export.title": "导出加密备份",
         "backup.export.desc": "设置独立的备份密码后，下载由设备加密的文件。",
         "backup.export.password": "备份密码",
@@ -295,7 +295,7 @@ export const TRANSLATIONS = Object.freeze({
         "backup.note": "备份通过验证后，设备逐条导入。若导入中断，已写入的条目会保留。请妥善保存备份密码。",
         "backup.exclusions.title": "以下项目不会包含在数据备份中，请按对应方式处理：",
         "backup.exclusions.cards": "PIV / OpenPGP 智能卡密钥与证书：按硬件安全规范私钥不可从设备导出，请在新设备上重新生成，或由 CA / 离线主密钥重新下发。",
-        "backup.exclusions.u2f": "FIDO U2F 注册与计数器：U2F 绑定单台物理硬件及单调计数器，无法克隆迁移，请在对应网站将新设备重新添加为安全密钥。",
+        "backup.exclusions.u2f": "FIDO U2F 注册与计数器、非驻留 FIDO 凭据：不包含在备份中，需在对应网站或服务重新注册安全密钥。",
         "backup.exclusions.usbotp": "USB OTP 槽位配置（静态密码 / HMAC 挑战应答）：槽位内容经协议只写不可读且不包含在备份中，请使用 ykman 或配置工具重新写入新设备。",
         "backup.exclusions.device": "设备 PIN、验证码访问密码、蓝牙配对与外观/按键设置：各设备独立维护，需在新设备上单独设置；名称、按键与灯效可通过上方的「配置备份和恢复」迁移。",
 
@@ -366,9 +366,9 @@ export const TRANSLATIONS = Object.freeze({
         "reset.dialog.hint": "不区分大小写，空格可省略。",
         "reset.dialog.submit": "下一步：在设备上按键确认",
 
-        "pin.progress.aria": "正在加密",
-        "pin.progress.title": "正在重新加密",
-        "pin.progress.desc": "修改 PIN 需要重新加密设备上的凭据和验证码种子，请耐心等待。",
+        "pin.progress.aria": "正在更新 PIN 保护",
+        "pin.progress.title": "正在更新 PIN 保护",
+        "pin.progress.desc": "请稍候，完成后使用新 PIN 重新解锁。",
         "pin.progress.warning": "不要断电，也不要刷新页面。",
     }),
     en: Object.freeze({
@@ -500,7 +500,7 @@ export const TRANSLATIONS = Object.freeze({
         "pin.about.li1": "Unlocks the management session and authenticates the device when requested by the browser.",
         "pin.about.li2": "The device stores only verification records, never the plaintext PIN.",
         "pin.about.li3": "Resetting locks the vault while keeping your PIN and Bluetooth pairings.",
-        "pin.about.li4": "If you forget your PIN, you can restore from an encrypted backup. Keep the file and password safe.",
+        "pin.about.li4": "If you forget your PIN, initialize the device again and set a new PIN to restore the data included in your encrypted backup. Keep the backup file and password safe.",
         "pin.about.note": "PIN verification uses the standard device flow. The web page never saves it to the browser or disk.",
 
         "passkey.eyebrow": "Data",
@@ -565,7 +565,7 @@ export const TRANSLATIONS = Object.freeze({
         "backup.config.import.desc": "Selecting a file previews values in the form first. Click “Save settings” or “Save Effects” to write them.",
         "backup.config.import.pick": "Choose config file",
         "backup.data.title": "Data backup & restore",
-        "backup.data.desc": "Includes passkeys, TOTP seeds, shortcut text, logins, payment cards, and secure notes. Excludes device name, LED effects, button settings, PIN, Bluetooth pairings, and hardware-bound USB card apps.",
+        "backup.data.desc": "Includes discoverable (resident) passkeys, FIDO2 large blobs, TOTP seeds, shortcut text, logins, payment cards, and secure notes. Excludes device name, LED effects, button settings, PIN, Bluetooth pairings, and hardware-bound credentials.",
         "backup.export.title": "Export encrypted backup",
         "backup.export.desc": "Set a dedicated backup password to download an archive encrypted by the device.",
         "backup.export.password": "Backup password",
@@ -586,7 +586,7 @@ export const TRANSLATIONS = Object.freeze({
         "backup.note": "After verifying the backup, the device imports entries one by one. If interrupted, already written entries remain. Store your backup password safely.",
         "backup.exclusions.title": "The following items are not included in data backups. Handle them as follows:",
         "backup.exclusions.cards": "PIV / OpenPGP smart card keys and certificates: By hardware security standards, private keys cannot be exported. Generate new keys on the target device or re-provision them from your CA or offline master key.",
-        "backup.exclusions.u2f": "FIDO U2F registrations and counters: U2F is bound to a single physical key and monotonic counter and cannot be cloned. Re-register the new device with those websites or services.",
+        "backup.exclusions.u2f": "FIDO U2F registrations and counters, and non-discoverable FIDO credentials: excluded from backups. Re-register the security key with the corresponding websites or services.",
         "backup.exclusions.usbotp": "USB OTP slot configurations (static password / HMAC challenge-response): Slot contents are write-only over the protocol and excluded from backups. Re-program the slots on the new device using ykman or your provisioning tool.",
         "backup.exclusions.device": "Device PIN, TOTP password, Bluetooth pairings, and appearance/button settings: Managed independently per device and must be set up separately. Name, button, and LED settings can be migrated via Configuration Backup above.",
 
@@ -657,9 +657,9 @@ export const TRANSLATIONS = Object.freeze({
         "reset.dialog.hint": "Case-insensitive; spaces optional.",
         "reset.dialog.submit": "Next: press confirm on device",
 
-        "pin.progress.aria": "Encrypting",
-        "pin.progress.title": "Re-encrypting",
-        "pin.progress.desc": "Changing the PIN re-encrypts credentials and TOTP seeds on the device. Please wait.",
+        "pin.progress.aria": "Updating PIN protection",
+        "pin.progress.title": "Updating PIN protection",
+        "pin.progress.desc": "Please wait, then unlock with your new PIN.",
         "pin.progress.warning": "Do not unplug or refresh this page.",
     }),
 });

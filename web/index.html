@@ -399,7 +399,7 @@
               <li><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg><span data-i18n="pin.about.li1">解锁管理会话，也能在浏览器要求时用于设备身份验证。</span></li>
               <li><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg><span data-i18n="pin.about.li2">设备只保存验证记录，不会保存 PIN 原文。</span></li>
               <li><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg><span data-i18n="pin.about.li3">复位会锁定凭据存储，PIN 和配对记录都会保留。</span></li>
-              <li><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg><span data-i18n="pin.about.li4">忘记 PIN 后可从加密备份恢复数据，请保存备份文件和密码。</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg><span data-i18n="pin.about.li4">忘记 PIN 后，重新初始化设备并设置新 PIN，即可恢复加密备份中包含的数据。请保存备份文件和密码。</span></li>
             </ul>
             <div class="note">
               <svg class="icon" aria-hidden="true"><use href="#icon-info"/></svg>
@@ -653,7 +653,7 @@
         <section class="backup-section">
           <div class="backup-section-head">
             <h2 data-i18n="backup.data.title">数据备份和恢复</h2>
-            <p data-i18n="backup.data.desc">数据包括通行密钥、验证码种子、快捷输入文本、登录凭据、支付卡和安全笔记；不包含设备名称、灯效、按键设置、PIN、蓝牙配对以及硬件绑定的 USB 卡应用。</p>
+            <p data-i18n="backup.data.desc">数据包括驻留通行密钥、FIDO2 大型数据块、验证码种子、快捷输入文本、登录凭据、支付卡和安全笔记；不包含设备名称、灯效、按键设置、PIN、蓝牙配对以及硬件绑定的凭据。</p>
           </div>
 
           <div class="split">
@@ -745,7 +745,7 @@
               <strong data-i18n="backup.exclusions.title">以下项目不会包含在数据备份中，请按对应方式处理：</strong>
               <ul class="backup-exclusions-list">
                 <li data-i18n="backup.exclusions.cards">PIV / OpenPGP 智能卡密钥与证书：按硬件安全规范私钥不可从设备导出，请在新设备上重新生成，或由 CA / 离线主密钥重新下发。</li>
-                <li data-i18n="backup.exclusions.u2f">FIDO U2F 注册与计数器：U2F 绑定单台物理硬件及单调计数器，无法克隆迁移，请在对应网站将新设备重新添加为安全密钥。</li>
+                <li data-i18n="backup.exclusions.u2f">FIDO U2F 注册与计数器、非驻留 FIDO 凭据：不包含在备份中，需在对应网站或服务重新注册安全密钥。</li>
                 <li data-i18n="backup.exclusions.usbotp">USB OTP 槽位配置（静态密码 / HMAC 挑战应答）：槽位内容经协议只写不可读且不包含在备份中，请使用 ykman 或配置工具重新写入新设备。</li>
                 <li data-i18n="backup.exclusions.device">设备 PIN、验证码访问密码、蓝牙配对与外观/按键设置：各设备独立维护，需在新设备上单独设置；名称、按键与灯效可通过上方的「配置备份和恢复」迁移。</li>
               </ul>
@@ -1003,7 +1003,7 @@
 
 <div id="pin-progress" class="processing" hidden role="alertdialog" aria-modal="true" aria-labelledby="pin-progress-title">
   <div class="processing-card">
-    <svg class="crypto-anim" viewBox="0 0 420 150" role="img" aria-label="正在加密" data-i18n-aria-label="pin.progress.aria">
+    <svg class="crypto-anim" viewBox="0 0 420 150" role="img" aria-label="正在更新 PIN 保护" data-i18n-aria-label="pin.progress.aria">
       <line class="crypto-track" x1="40" y1="75" x2="380" y2="75"/>
       <g class="crypto-flow in">
         <rect class="crypto-block i1" x="34" y="66" width="18" height="18" rx="4"/>
@@ -1028,8 +1028,8 @@
         </g>
       </g>
     </svg>
-    <h2 id="pin-progress-title" data-i18n="pin.progress.title">正在重新加密</h2>
-    <p data-i18n="pin.progress.desc">修改 PIN 需要重新加密设备上的凭据和验证码种子，请耐心等待。</p>
+    <h2 id="pin-progress-title" data-i18n="pin.progress.title">正在更新 PIN 保护</h2>
+    <p data-i18n="pin.progress.desc">请稍候，完成后使用新 PIN 重新解锁。</p>
     <p class="processing-warning" data-i18n="pin.progress.warning">不要断电，也不要刷新页面。</p>
   </div>
 </div>

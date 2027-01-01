@@ -1,4 +1,5 @@
 import { checkRestoreCapacity, verifyBackupFrame } from "./backup-verify.js";
+import { recordCountLabel, recordLimits } from "./record-count.js";
 import { hexBytes } from "./byte-format.mjs";
 import { UsbBoard } from "./usb.js";
 import { Board, bytes, text, fields, join, pinBytes, pinConfirmationArguments, unlock, setPIN, changePIN, isPINConfigured } from "./transport.js";
@@ -124,6 +125,7 @@ const colors = [
 ];
 const colorName = (color) => isEnglish() ? color.nameEn : color.name;
 let credentialCapacity = 512;
+let passkeyCount = null, totpCount = null;
 let board, lastDevice, token, busy, chooseDevice;
 let confirmation;
 let totpVisit;
@@ -363,10 +365,10 @@ function locked() {
     shortcuts.clear();
     shortcutsLoading = true;
     renderShortcutList();
-    $("#passkey-count").textContent = isEnglish()
-        ? `— · up to ${credentialCapacity} total`
-        : "— · 本设备共可存储 " + credentialCapacity + " 个";
-    $("#totp-count").textContent = "—";
+    passkeyCount = totpCount = null;
+    credentialCapacity = 512;
+    lastDeviceInfo = null;
+    renderRecordCounts();
     for (const input of $$('input[data-secret], input[type="password"]')) {
         input.value = "";
         if (input.type === "text") input.type = "password";
@@ -377,7 +379,6 @@ function locked() {
     }
     $("#new-pin-count").textContent = isEnglish() ? "0 / 63 bytes" : "0 / 63 字节";
     $("#new-pin-count").classList.remove("is-over");
-    lastDeviceInfo = null;
     lastBonds = [];
     lastBound = false;
     if (board) setDevice(deviceStatusLabel(), "locked");
@@ -975,6 +976,8 @@ function renderDeviceInfo(info) {
     };
     const credentialCap = Number(info.get(23));
     if (Number.isInteger(credentialCap) && credentialCap > 0) credentialCapacity = credentialCap;
+    const limits = recordLimits(info);
+    renderRecordCounts(info);
     const storage = info.get(35);
     const rows = [
         [t("固件版本", "Firmware version"), info.get(1)],
@@ -993,8 +996,8 @@ function renderDeviceInfo(info) {
         [t("空闲堆", "Free heap"), isEnglish() ? `${info.get(14)} KB (min ${info.get(15)} KB)` : `${info.get(14)} KB（最低 ${info.get(15)} KB）`],
         [t("运行时间", "Uptime"), isEnglish() ? `${hours}h ${minutes}m ${seconds}s` : `${hours} 小时 ${minutes} 分 ${seconds} 秒`],
         [t("复位原因", "Reset reason"), info.get(17)],
-        [t("通行密钥", "Passkeys"), isEnglish() ? `${info.get(18)} saved` : `已存 ${info.get(18)} 条`],
-        [t("验证码", "TOTP codes"), info.get(19) === null ? t("暂不可读", "Locked / unreadable") : (isEnglish() ? `${info.get(19)} saved` : `已存 ${info.get(19)} 条`)],
+        [t("通行密钥", "Passkeys"), recordCountLabel(info.get(18), limits.passkey, 0, true)],
+        [t("验证码", "TOTP codes"), recordCountLabel(info.get(19), limits.totp, 0, true)],
         [t("快捷文本", "Shortcuts"), isEnglish() ? `${info.get(20)} saved` : `已存 ${info.get(20)} 条`],
         ...(info.get(26) ? [[t("已配对设备", "Paired devices"), `${info.get(21)} / ${info.get(26)}`]] : []),
         [t("凭据存储分区大小", "Vault partition size"), formatSpace(storage?.get(2) ?? info.get(29))],
@@ -1536,12 +1539,12 @@ function passkeyEntry(id, rp, hash, account) {
         const user = account || t("未命名用户", "Unnamed user");
         const em = (value) => element("strong", "confirm-em", value);
         if (!(await ask(t("删除通行密钥", "Delete passkey"), isEnglish()
-            ? ["Delete passkey for ", em(user), " on ", em(domain), "? This cannot be undone and you may lose access to the site."]
-            : ["您确认删除 ", em(domain), " 下的 ", em(user), " 吗？删除后不可恢复，也将失去登录网站的能力。"],
+            ? ["Delete passkey for ", em(user), " on ", em(domain), "? This cannot be undone. You will no longer be able to sign in using this passkey."]
+            : ["您确认删除 ", em(domain), " 下的 ", em(user), " 吗？删除后不可恢复，将无法再使用此通行密钥登录。"],
             t("确认", "Confirm")))) return;
         if (!(await ask(t("最后一次确认", "Final confirmation"), isEnglish()
-            ? ["Last chance: deleting this passkey removes sign-in access for ", em(user), "."]
-            : ["这是最后一次确认机会，删除后你将失去登录 ", em(user), " 用户的能力。"],
+            ? ["Last chance: you will no longer be able to sign in with this passkey for ", em(user), "."]
+            : ["这是最后一次确认机会，删除后将无法使用此通行密钥登录 ", em(user), " 用户的账户。"],
             t("我明白，我确定删除", "I understand, delete")))) return;
         await manage(24, [[2, id]]);
         await showPasskeys(true);
@@ -1579,7 +1582,8 @@ async function showPasskeys(quiet = false) {
         if (!Number.isInteger(next) || next <= start || next > credentialCapacity) throw Error(t("通行密钥列表游标无效", "Invalid passkey list cursor"));
         start = next;
     }
-    $("#passkey-count").textContent = listingCount(result.length - faults, faults, credentialCapacity);
+    passkeyCount = { count: result.length, faults };
+    renderRecordCounts();
     $("#passkey-list").replaceChildren(...(result.length ? result
         : [emptyState("key", t("还没有通行密钥", "No passkeys yet"),
             t("在支持通行密钥的网站上注册，记录就会出现在这里。", "Register a passkey on a supported website and it will appear here."))]));
@@ -1608,9 +1612,10 @@ function unreadableEntry(fault) {
     return element("li", "entry", recordFault(fault));
 }
 
-function listingCount(count, faults) {
-    if (isEnglish()) return `${count} saved${faults ? ` · ${faults} unreadable` : ""}`;
-    return "已存 " + count + " 条" + (faults ? " · " + faults + " 条无法读取" : "");
+function renderRecordCounts(info = lastDeviceInfo) {
+    const limits = recordLimits(info);
+    $("#passkey-count").textContent = recordCountLabel(passkeyCount?.count, limits.passkey, passkeyCount?.faults);
+    $("#totp-count").textContent = recordCountLabel(totpCount?.count, limits.totp, totpCount?.faults, totpCount?.locked);
 }
 
 /* ---------- TOTP ---------- */
@@ -1760,7 +1765,8 @@ function leaveTOTPPage(revoke = true) {
     if (!previous) return;
     $("#totp-list").replaceChildren(emptyState("clock", t("尚未读取", "Not loaded"),
         t("打开此页面后会自动读取设备上的验证码。", "Saved TOTP codes are loaded automatically when you open this page.")));
-    $("#totp-count").textContent = "—";
+    totpCount = null;
+    renderRecordCounts();
     if (revoke && previous.grant && board && token) {
         const session = token;
         schedule(() => session === token ? manage(32, [[98, previous.grant]]) : undefined);
@@ -1806,7 +1812,8 @@ async function showTOTP(quiet = false, newPasswordKey) {
                 $("#totp-unlock-card").hidden = false;
                 $("#totp-list").replaceChildren(emptyState("lock", t("已设置验证码密码", "TOTP password required"),
                     t("请在上方输入验证码密码以解锁列表。", "Enter the TOTP password above to unlock the list.")));
-                $("#totp-count").textContent = t("已锁定", "Locked");
+                totpCount = { locked: true };
+                renderRecordCounts();
                 $("#totp-unlock-password").focus();
                 if (!quiet) status(t("请输入验证码密码", "Enter TOTP password"));
                 return;
@@ -1848,7 +1855,8 @@ async function showTOTP(quiet = false, newPasswordKey) {
     $("#totp-list").replaceChildren(...(result.length ? result
         : [emptyState("clock", t("还没有验证码", "No TOTP codes yet"),
             t("添加一个 Base32 种子或 otpauth 链接，验证码就会显示在这里。", "Add a Base32 secret or otpauth link to display codes here."))]));
-    $("#totp-count").textContent = faults ? listingCount(result.length - faults, faults, result.length) : String(result.length);
+    totpCount = { count: result.length, faults };
+    renderRecordCounts();
     visit.needsList = false;
     updateTOTPCountdown();
     if (!quiet) status(faults
@@ -3113,10 +3121,8 @@ onLocaleChange(() => {
     renderBindState();
     renderShortcutList();
     renderResetOptions();
+    renderRecordCounts();
     if (!token) {
-        $("#passkey-count").textContent = isEnglish()
-            ? `— · up to ${credentialCapacity} total`
-            : "— · 本设备共可存储 " + credentialCapacity + " 个";
         const newPinLen = bytes.encode($("#setup-pin-new").value).length;
         $("#new-pin-count").textContent = isEnglish() ? `${newPinLen} / 63 bytes` : `${newPinLen} / 63 字节`;
     }

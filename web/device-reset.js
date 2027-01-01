@@ -58,7 +58,7 @@ export const DEVICE_RESET_OPTIONS = Object.freeze([
         badgeTone: "neutral",
         summary: "将设备外观、按键与安全设置恢复为出厂默认，并清除板端所有蓝牙配对绑定。",
         clears: Object.freeze([
-            "所有设备设置（设备名称、连击间隔、键盘报告间隔、主按键、9 组灯效、PIN 缓存时间）",
+            "所有设备设置（设备名称、连击间隔、键盘报告间隔、主按键、10 组灯效、PIN 缓存时间）",
             "所有蓝牙配对绑定（电脑与手机需重新配对）",
         ]),
         keeps: Object.freeze([
