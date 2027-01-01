@@ -2,54 +2,47 @@
 
 [English](yubico-compatibility.md) · [简体中文](yubico-compatibility.zh-CN.md)
 
-> **Warning (Personal Testing Only — Commercial Use Prohibited)**
->
-> The USB VID/PID, version number, and product strings listed below belong to Yubico AB. **These values are strictly for personal interoperability testing in an isolated local environment and must not be used in any commercial product, publicly released firmware, or distributed hardware.** For public releases or commercial products, use your own legally assigned USB VID/PID or an open-source testing ID.
+> **Personal interoperability testing only.** Use only USB identifiers you are authorized to use. Publicly released, distributed or commercial devices should use their own authorized USB identity, not another vendor's identity.
 
-## Why a Separate Configuration Is Required
+## Configure in Web Management (Recommended)
 
-The open-source repository defaults to the test identity in [protocol/usb-identity.json](../../protocol/usb-identity.json) (`0x1209` / `SteadKey`) and does not embed any third-party vendor USB identifiers in source code or default firmware builds.
+Starting with v1.2.2, production firmware supports on-device USB identity settings without rebuilding or reflashing the firmware. Some desktop clients, including Yubico Authenticator and `ykman`, identify devices from their USB identifiers and product names.
 
-Certain third-party clients (such as Yubico Authenticator / `ykman`) infer device capabilities from USB VID/PID, PC/SC reader names, and firmware version fields. To test interoperability with these clients on your **personal test board**, point the `STEADKEY_USB_IDENTITY_CONFIG` environment variable to a **private JSON file kept outside the repository**.
+1. Press BOOT five times quickly to open management mode. Connect in Web Management and unlock with your PIN.
+2. Open USB Identity Settings immediately below Device in the sidebar. Production firmware exposes only the five active identity fields.
+3. Enter the USB identity you are authorized to use. Each blank field independently inherits the corresponding firmware build default.
+4. Select Save USB identity, then unplug and reconnect the device (or press RESET) to apply the change.
 
-## USB identity settings on the device
+### Five-field reference and SteadKey open-source test identity
 
-For USB-enabled production firmware that supports identity settings, unlock the Web management page and open USB Identity Settings, immediately below Device in the sidebar. Use only identifiers you are authorized to use. Blank fields use the corresponding firmware build default; saving applies the settings on the next power cycle. The official composite firmware supports runtime overrides for only its five active identity fields: VID, PID, bcdDevice, manufacturer and product name. Other profile identities are build-time settings only. Each field can be restored independently, and restoring all defaults removes the override record. The management USB identity and device serial remain fixed, so management mode remains available even if the selected identity is not recognized by a desktop client. Resetting device settings also removes identity overrides. The CCID fixture name remains a build-time setting for the isolated test fixture.
+Both configurations refer to the full USB interface combination (OTP, FIDO and CCID). The third-party reference is for authorized personal interoperability testing only; public firmware uses the SteadKey open-source test identity in the right column.
 
-## Personal Testing Example
+| Web setting | Personal interoperability test reference | SteadKey open-source test identity |
+| --- | --- | --- |
+| VID | `0x1050` | `0x1209` |
+| PID | `0x0407` | `0x0003` |
+| bcdDevice | `0x0580` | `0x0100` |
+| Manufacturer | `Yubico` | `SteadKey` |
+| Product name | `YubiKey OTP+FIDO+CCID` | `SteadKey OTP+FIDO+CCID` |
 
-Save this file outside the repository, for example at `~/.config/steadkey/usb-identity.json`:
+### Restore defaults or the open-source test identity
 
-```json
-{
-  "vid": "0x1050",
-  "pid_fido": "0x0402",
-  "pid_fido_ccid": "0x0406",
-  "pid_otp_fido_ccid": "0x0407",
-  "bcd_device": "0x0580",
-  "manufacturer": "Yubico",
-  "product_fido": "SteadKey FIDO Security Key",
-  "product_fido_ccid": "YubiKey FIDO+CCID",
-  "product_otp_fido_ccid": "YubiKey OTP+FIDO+CCID",
-  "ccid_fixture_name": "SteadKey CCID Fixture"
-}
-```
+- Official community firmware: select Restore build defaults, then Save USB identity, and reconnect the device to restore the open-source test identity in the right column. Individual fields can also be cleared.
+- Locally built firmware with custom build defaults: clear the relevant fields and save to restore those build defaults. To switch to the SteadKey open-source test identity instead, enter all five values in the right column, save and reconnect.
 
-## Using It for Builds and Regression Tests
+The management-mode USB identity and device serial remain unchanged. If a desktop client fails to recognize the configured identity, enter management mode with five BOOT presses and revise the settings. Changing USB identity does not require clearing the Vault or change stored credentials. Resetting device settings removes identity overrides.
 
-Both firmware builds (ESP32-S3 / RP2350) and Python tools/regression scripts read the same environment variable:
+## Build-time Configuration (Alternative)
+
+Default builds use the open-source identity in [protocol/usb-identity.json](../../protocol/usb-identity.json). To set different build defaults, copy that JSON outside the repository (for example, `~/.config/steadkey/usb-identity.json`) and update the relevant fields using your authorized identifiers. Identity fields for other interface combinations and the CCID fixture are build-time settings only, not normal Web settings.
+
+ESP32-S3 / RP2350 firmware builds and Python tools/regression scripts can read this environment variable:
 
 ```bash
 export STEADKEY_USB_IDENTITY_CONFIG="$HOME/.config/steadkey/usb-identity.json"
 ```
 
-You can also pass it explicitly to CMake:
-
-```bash
--DSTEADKEY_USB_IDENTITY_CONFIG="$HOME/.config/steadkey/usb-identity.json"
-```
-
-When this variable is unset, all firmware builds and scripts fall back to the repository's default open-source configuration in `protocol/usb-identity.json`.
+Alternatively, pass `-DSTEADKEY_USB_IDENTITY_CONFIG` explicitly at CMake configuration time. When unset, the repository defaults apply. Valid runtime overrides take precedence over build defaults.
 
 ---
 
