@@ -260,6 +260,12 @@ bool local_buttons_take(local_button_event *event)
     return local_buttons_take_through(event, INT64_MAX);
 }
 
+bool local_buttons_confirmation_available(void)
+{
+    /* BOOT is the mandatory confirmation binding, including on one-key boards. */
+    return ready && pins[0] != UINT8_MAX;
+}
+
 bool local_buttons_waiting_confirmation(void)
 {
     return selected && confirmation_owner(active_owner);

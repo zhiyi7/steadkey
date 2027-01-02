@@ -14,10 +14,11 @@ void steadkey_piv_consume_fresh_pin(void);
 bool steadkey_piv_touch_cached(int64_t now);
 void steadkey_piv_cache_touch(int64_t now);
 bool steadkey_piv_admin_granted(void);
+void steadkey_piv_discard_witness(void);
 void steadkey_piv_admin_revoke(void);
 bool steadkey_piv_issue_witness(const uint8_t *key, size_t key_length, uint8_t out[16]);
 steadkey_piv_witness_result steadkey_piv_finish_witness(const uint8_t *proof, const uint8_t *challenge,
-    const uint8_t *key, size_t key_length, uint8_t out[16]);
+    const uint8_t *key, size_t key_length, uint8_t out[16], bool (*confirm)(void));
 
 typedef enum { STEADKEY_PGP_SIGN, STEADKEY_PGP_USER, STEADKEY_PGP_ADMIN } steadkey_openpgp_grant;
 void steadkey_openpgp_session_reset(void);

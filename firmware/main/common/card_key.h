@@ -2,6 +2,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+enum { STEADKEY_PIV_TOUCH_NEVER = 1, STEADKEY_PIV_TOUCH_ALWAYS = 2, STEADKEY_PIV_TOUCH_CACHED = 3 };
+
+static inline bool piv_management_touch_valid(uint8_t policy)
+{
+    return policy == STEADKEY_PIV_TOUCH_NEVER || policy == STEADKEY_PIV_TOUCH_ALWAYS;
+}
+
 /* PIV algorithm identifiers are APDU values. PGP values are persistent slot tags, not OIDs. */
 enum { STEADKEY_PIV_RSA2048 = 0x07, STEADKEY_PIV_RSA3072 = 0x05, STEADKEY_PIV_RSA4096 = 0x16,
        STEADKEY_PIV_P384 = 0x14, STEADKEY_PIV_P256 = 0x11, STEADKEY_PIV_ED25519 = 0xe0, STEADKEY_PIV_X25519 = 0xe1,

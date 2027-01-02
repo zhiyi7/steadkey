@@ -41,6 +41,7 @@ static steadkey_result state_read(piv_storage_state *out)
             .puk = {'1','2','3','4','5','6','7','8'},
             .pin_retries = STEADKEY_PIV_MAX_RETRIES, .puk_retries = STEADKEY_PIV_MAX_RETRIES,
             .pin_max_retries = STEADKEY_PIV_MAX_RETRIES, .puk_max_retries = STEADKEY_PIV_MAX_RETRIES,
+            .management_touch_policy = STEADKEY_PIV_TOUCH_NEVER,
             .management_algorithm = AES192, .management_key_length = 24,
             .management_key = {1,2,3,4,5,6,7,8, 1,2,3,4,5,6,7,8, 1,2,3,4,5,6,7,8},
             .pin_default = true, .puk_default = true, .management_default = true
@@ -206,6 +207,7 @@ steadkey_result steadkey_piv_get_metadata(uint8_t slot, steadkey_piv_metadata *o
         if (rc == STEADKEY_OK) {
             if (slot == STEADKEY_PIV_MANAGEMENT) {
                 out->algorithm = row.management_algorithm;
+                out->touch_policy = row.management_touch_policy;
                 out->is_default = row.management_default;
             } else {
                 out->retries = slot == 0x80 ? row.pin_retries : row.puk_retries;
@@ -231,9 +233,10 @@ steadkey_result steadkey_piv_get_metadata(uint8_t slot, steadkey_piv_metadata *o
     return rc;
 }
 
-steadkey_result steadkey_piv_read_management_key(uint8_t algorithm, uint8_t key[32], size_t *length)
+steadkey_result steadkey_piv_read_management_key(uint8_t algorithm, uint8_t key[32], size_t *length,
+    uint8_t *policy)
 {
-    if (!key || !length) return STEADKEY_ERR_INVALID_ARGUMENT;
+    if (!key || !length || !policy) return STEADKEY_ERR_INVALID_ARGUMENT;
     piv_storage_state row = {0};
     steadkey_result rc = state_read(&row);
     if (rc == STEADKEY_OK && algorithm != row.management_algorithm) rc = STEADKEY_ERR_INVALID_ARGUMENT;
@@ -242,19 +245,23 @@ steadkey_result steadkey_piv_read_management_key(uint8_t algorithm, uint8_t key[
     if (rc == STEADKEY_OK) {
         memcpy(key, row.management_key, row.management_key_length);
         *length = row.management_key_length;
+        *policy = row.management_touch_policy;
     }
     mbedtls_platform_zeroize(&row, sizeof(row));
     return rc;
 }
 
-steadkey_result steadkey_piv_replace_management_key(uint8_t algorithm, const uint8_t *key, uint8_t length)
+steadkey_result steadkey_piv_replace_management_key(uint8_t algorithm, const uint8_t *key, uint8_t length,
+    uint8_t policy)
 {
-    if (!key || !((algorithm == 0x08 && length == 16) || (algorithm == AES192 && length == 24) ||
-                  (algorithm == 0x0c && length == 32))) return STEADKEY_ERR_INVALID_ARGUMENT;
+    if (!key || !piv_management_touch_valid(policy) ||
+        !((algorithm == 0x08 && length == 16) || (algorithm == AES192 && length == 24) ||
+          (algorithm == 0x0c && length == 32))) return STEADKEY_ERR_INVALID_ARGUMENT;
     piv_storage_state row = {0};
     steadkey_result rc = state_read(&row);
     if (rc == STEADKEY_OK) {
         row.management_algorithm = algorithm;
+        row.management_touch_policy = policy;
         row.management_key_length = length;
         memset(row.management_key, 0, sizeof(row.management_key));
         memcpy(row.management_key, key, length);

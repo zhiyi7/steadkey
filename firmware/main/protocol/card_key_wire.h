@@ -81,7 +81,8 @@ uint16_t pgp_wire_encode_data(const smartcard_apdu *apdu, uint32_t serial,
 
 enum { PIV_WIRE_SLOT_METADATA_PREFIX_BYTES = 14,
        PIV_WIRE_SLOT_METADATA_BYTES = PIV_WIRE_SLOT_METADATA_PREFIX_BYTES + CARD_P256_POINT_BYTES };
-size_t piv_wire_write_management_metadata(uint8_t *out, size_t capacity, uint8_t algorithm, uint8_t default_key);
+size_t piv_wire_write_management_metadata(uint8_t *out, size_t capacity, uint8_t algorithm,
+    uint8_t touch_policy, uint8_t default_key);
 size_t piv_wire_write_pin_metadata(uint8_t *out, size_t capacity, uint8_t default_pin, uint8_t limit, uint8_t retries);
 size_t piv_wire_finish_slot_metadata(uint8_t *out, uint8_t algorithm, uint8_t key_length,
     uint8_t pin_policy, uint8_t touch_policy, uint8_t origin);

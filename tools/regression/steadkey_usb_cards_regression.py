@@ -30,9 +30,11 @@ from yubikit.core import ApplicationNotAvailableError, TRANSPORT, Tlv, Version
 from yubikit.core.smartcard import ApduError, SmartCardProtocol
 from yubikit.management import CAPABILITY, ManagementSession
 from yubikit.oath import CredentialData, HASH_ALGORITHM, OATH_TYPE, OathSession
-from yubikit.piv import KEY_TYPE, PIN_POLICY, SLOT, TOUCH_POLICY, PivSession
+from yubikit.piv import KEY_TYPE, MANAGEMENT_KEY_TYPE, PIN_POLICY, SLOT, TOUCH_POLICY, PivSession
 
 
+PIV_AID = bytes.fromhex("a000000308000010000100")
+PIV_PROPERTIES = bytes.fromhex("61114f0600001000010079074f05a000000308")
 PGP_AID = bytes.fromhex("d27600012401")
 PGP_ED25519_ALG = bytes.fromhex("162b06010401da470f01")
 PGP_X25519_ALG = bytes.fromhex("122b060104019755010501")
@@ -50,6 +52,9 @@ WRITE_CASES = {
     "piv-25519": "piv",
     "piv-rsa-p384": "piv",
     "piv-touch": "piv",
+    "piv-management-enable": "piv",
+    "piv-management-after-reboot": "piv",
+    "piv-management-reset": "piv",
     "piv-retries": "piv",
     "openpgp-init-sign": "openpgp",
     "openpgp-25519": "openpgp",
@@ -132,12 +137,18 @@ def check_oath(connection, _serial):
 
 
 def check_piv(connection, serial):
+    proto = SmartCardProtocol(connection)
+    for aid in (PIV_AID, PIV_AID[:5]):
+        require(proto.send_apdu(0, 0xA4, 4, 0, aid) == PIV_PROPERTIES, "Incorrect PIV PIX/RID template")
+        require(proto.send_apdu(0, 0xA4, 4, 12, aid) == b"", "PIV SELECT 0C returned data")
+    expect_status(lambda: proto.send_apdu(0, 0xA4, 0, 0, PIV_AID), 0x6A86)
     piv = PivSession(connection)
     require(piv.get_serial() == serial, "PIV serial does not match management serial")
     pin = piv.get_pin_metadata()
     require(0 <= pin.attempts_remaining <= pin.total_attempts and pin.total_attempts > 0,
             "PIV retry metadata is inconsistent")
-    piv.get_management_key_metadata()
+    require(piv.get_management_key_metadata().touch_policy in (TOUCH_POLICY.NEVER, TOUCH_POLICY.ALWAYS),
+            "Invalid management key touch policy")
     print("PASS PIV: YubiKit SELECT, serial, PIN and management-key metadata (no PIN attempt)")
 
 
@@ -558,6 +569,67 @@ def exercise_piv_rsa_p384(connection, serial):
                 if exc.sw != 0x6A88:
                     raise
     print("PASS PIV: P-384 and RSA 2048/3072/4096 generate/import (signed CRT), sign/ECDH, attest(0xF9), import attest rejection")
+
+
+def management_fixture(connection, policy):
+    piv = PivSession(connection)
+    meta = piv.get_management_key_metadata()
+    require(not meta.default_value and meta.touch_policy == policy and
+            meta.key_type in (MANAGEMENT_KEY_TYPE.AES128, MANAGEMENT_KEY_TYPE.AES192, MANAGEMENT_KEY_TYPE.AES256),
+            f"Requires an isolated board with a non-default AES test key and {policy.name} policy")
+    key = bytes.fromhex(getpass("Existing isolated-board AES test key in hex: "))
+    require(len(key) == meta.key_type.key_len, "Incorrect AES test key length")
+    return piv, meta.key_type, key
+
+
+def exercise_management_enable(connection, _serial):
+    # Keep the operator's known test key even if the link drops during SET.
+    piv, algorithm, key = management_fixture(connection, TOUCH_POLICY.NEVER)
+    piv.authenticate(key)
+    body = bytes([algorithm, 0x9B, len(key)]) + key
+    expect_status(lambda: piv.protocol.send_apdu(0, 0xFF, 0xFF, 0xFD, body), 0x6A86)
+    expect_status(lambda: piv.protocol.send_apdu(0, 0xFF, 0xFF, 0xFE, body[:-1]), 0x6A80)
+    require(piv.get_management_key_metadata().touch_policy == TOUCH_POLICY.NEVER, "Rejected SET changed policy")
+    piv.authenticate(key)
+    piv.set_management_key(algorithm, key, require_touch=True)
+    piv = PivSession(connection)
+    require(piv.get_management_key_metadata().touch_policy == TOUCH_POLICY.ALWAYS, "ALWAYS not saved")
+    expect_status(lambda: piv.set_management_key(algorithm, key), 0x6982)
+    print("PASS PIV management ALWAYS enabled. Reboot requires separate approval before the after-reboot case.")
+
+
+def exercise_management_after_reboot(connection, _serial):
+    piv, algorithm, key = management_fixture(connection, TOUCH_POLICY.ALWAYS)
+    print("Do not touch during the 15-second timeout", flush=True)
+    start = monotonic()
+    expect_status(lambda: piv.authenticate(key), 0x6982)
+    require(monotonic() - start >= 14, "ALWAYS failed before the touch timeout")
+    expect_status(lambda: piv.set_management_key(algorithm, key), 0x6982)
+    for attempt in (1, 2):
+        print(f"Confirm management authentication {attempt} once", flush=True)
+        piv.authenticate(key)
+    piv.set_management_key(algorithm, key, require_touch=False)
+    piv = PivSession(connection)
+    meta = piv.get_management_key_metadata()
+    require(meta.key_type == algorithm and not meta.default_value and meta.touch_policy == TOUCH_POLICY.NEVER,
+            "Management key metadata not restored")
+    piv.authenticate(key)
+    print("PASS PIV management timeout, repeated authentication and NEVER restored")
+
+
+def exercise_management_reset(connection, serial):
+    piv, _, key = management_fixture(connection, TOUCH_POLICY.ALWAYS)
+    require(input(f"Erase ALL PIV application data on isolated board {serial}. Type RESET {serial}: ")
+            == f"RESET {serial}", "PIV reset cancelled")
+    print("Confirm management authentication once before reset", flush=True)
+    piv.authenticate(key)
+    piv.reset()
+    meta = piv.get_management_key_metadata()
+    require(meta.key_type == MANAGEMENT_KEY_TYPE.AES192 and meta.default_value and
+            meta.touch_policy == TOUCH_POLICY.NEVER, "PIV reset did not restore factory metadata")
+    expect_status(lambda: piv.set_management_key(meta.key_type, bytes(range(1, 9)) * 3), 0x6982)
+    piv.authenticate(bytes(range(1, 9)) * 3)
+    print("PASS PIV reset cleared authorization and restored the factory management key without touch")
 
 
 def exercise_piv_touch(connection, _serial):
@@ -1040,6 +1112,9 @@ EXERCISES = {
     "piv-25519": exercise_piv_25519,
     "piv-rsa-p384": exercise_piv_rsa_p384,
     "piv-touch": exercise_piv_touch,
+    "piv-management-enable": exercise_management_enable,
+    "piv-management-after-reboot": exercise_management_after_reboot,
+    "piv-management-reset": exercise_management_reset,
     "piv-retries": exercise_piv_retries,
     "openpgp-init-sign": lambda conn, _serial: exercise_openpgp(conn),
     "openpgp-25519": exercise_openpgp_25519,

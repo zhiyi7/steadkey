@@ -75,7 +75,7 @@ static uint16_t metadata(const smartcard_apdu *request, uint8_t *output, size_t 
     const steadkey_result rc = steadkey_piv_get_metadata(request->p2, &data);
     if (rc != STEADKEY_OK) return status_word(rc);
     if (request->p2 == STEADKEY_PIV_MANAGEMENT) {
-        *written = piv_wire_write_management_metadata(output, capacity, data.algorithm, data.is_default);
+        *written = piv_wire_write_management_metadata(output, capacity, data.algorithm, data.touch_policy, data.is_default);
     } else if (request->p2 == 0x80 || request->p2 == 0x81) {
         *written = piv_wire_write_pin_metadata(output, capacity, data.is_default, data.max_retries, data.retries);
     } else {
@@ -238,11 +238,17 @@ static uint16_t import(const smartcard_apdu *request)
 static uint16_t set_management(const smartcard_apdu *request)
 {
     if (!steadkey_piv_admin_granted()) return STEADKEY_APDU_SW_SECURITY_STATUS_NOT_SATISFIED;
-    if (request->p1 != 0xff || request->p2 != 0xff) return STEADKEY_APDU_SW_INCORRECT_P1_P2;
+    if (request->p1 != 0xff || (request->p2 != 0xff && request->p2 != 0xfe)) return STEADKEY_APDU_SW_INCORRECT_P1_P2;
     const uint8_t *key;
     uint8_t algorithm, length;
     if (!piv_wire_decode_management_key(request, &algorithm, &length, &key)) return STEADKEY_APDU_SW_WRONG_DATA;
-    return status_word(steadkey_piv_replace_management_key(algorithm, key, length));
+    const uint8_t policy = request->p2 == 0xfe ? STEADKEY_PIV_TOUCH_ALWAYS : STEADKEY_PIV_TOUCH_NEVER;
+    if (policy == STEADKEY_PIV_TOUCH_ALWAYS && !steadkey_piv_management_touch_available())
+        return STEADKEY_APDU_SW_CONDITIONS_NOT_SATISFIED;
+    const steadkey_result rc = steadkey_piv_replace_management_key(algorithm, key, length, policy);
+    /* A successful SET may be followed by ykman's authenticated PIVMAN object updates. */
+    if (rc != STEADKEY_OK) steadkey_piv_admin_revoke();
+    return status_word(rc);
 }
 
 static uint16_t move_delete(const smartcard_apdu *request)
@@ -296,10 +302,14 @@ static uint16_t select_piv(const smartcard_apdu *request, uint8_t *output, size_
     usb_ccid_piv_reset();
     if (request->p1 != 4 || (request->p2 != 0 && request->p2 != 0x0c)) return STEADKEY_APDU_SW_INCORRECT_P1_P2;
     if (request->p2 == 0x0c) return STEADKEY_APDU_SW_OK;
-    if (capacity < sizeof(aid) + 4) return STEADKEY_APDU_SW_WRONG_LENGTH;
-    output[0] = 0x61; output[1] = sizeof(aid) + 2; output[2] = 0x4f; output[3] = sizeof(aid);
-    memcpy(output + 4, aid, sizeof(aid));
-    *written = sizeof(aid) + 4;
+    /* SP 800-73 Part 2, tables 3 and 4: PIX in 4F, RID in 79/4F. */
+    static const uint8_t properties[] = {
+        0x61, 0x11, 0x4f, 6, 0, 0, 0x10, 0, 1, 0,
+        0x79, 7, 0x4f, 5, 0xa0, 0, 0, 3, 8
+    };
+    if (capacity < sizeof(properties)) return STEADKEY_APDU_SW_WRONG_LENGTH;
+    memcpy(output, properties, sizeof(properties));
+    *written = sizeof(properties);
     return STEADKEY_APDU_SW_OK;
 }
 
@@ -377,11 +387,17 @@ static uint16_t dispatch(const smartcard_apdu *request, uint8_t *output, size_t 
 
 size_t usb_ccid_piv_apdu(const smartcard_apdu *request, uint8_t *output, size_t capacity)
 {
-    if (!request || !output || capacity < 2) return 0;
+    if (!request || !output || capacity < 2) {
+        steadkey_piv_admin_revoke();
+        return 0;
+    }
+    const bool management_auth = request->command == 0x87 && request->p2 == STEADKEY_PIV_MANAGEMENT;
+    if (!management_auth) steadkey_piv_discard_witness();
     capacity -= 2;
     if (request->le && request->le < capacity) capacity = request->le;
     size_t written = 0;
     const uint16_t status = steadkey_piv_resume_move(mutable()) == STEADKEY_OK ?
         dispatch(request, output, capacity, &written) : STEADKEY_APDU_SW_STORAGE_UNAVAILABLE;
+    if (management_auth && status != STEADKEY_APDU_SW_OK) steadkey_piv_admin_revoke();
     return steadkey_ccid_write_status(output, status == STEADKEY_APDU_SW_OK ? written : 0, status);
 }

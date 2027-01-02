@@ -682,9 +682,10 @@ uint16_t pgp_wire_encode_data(const smartcard_apdu *request, uint32_t serial,
     }
 }
 
-size_t piv_wire_write_management_metadata(uint8_t *out, size_t capacity, uint8_t algorithm, uint8_t default_key)
+size_t piv_wire_write_management_metadata(uint8_t *out, size_t capacity, uint8_t algorithm,
+    uint8_t touch_policy, uint8_t default_key)
 {
-    const uint8_t data[] = {1, 1, algorithm, 2, 2, 0, 1, 5, 1, default_key};
+    const uint8_t data[] = {1, 1, algorithm, 2, 2, 0, touch_policy, 5, 1, default_key};
     if (capacity < sizeof(data)) return 0;
     memcpy(out, data, sizeof(data));
     return sizeof(data);

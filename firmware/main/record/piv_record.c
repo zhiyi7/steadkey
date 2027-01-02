@@ -7,7 +7,8 @@
 
 
 enum {
-    STATE_SIZE_V1 = 54, STATE_SIZE_V2 = 56, KEY_HEADER = 5, KEY_SIZE_BYTES = KEY_HEADER + CARD_KEY_MAX, OBJECT_MAX = 256,
+    STATE_SIZE_V1 = 54, STATE_SIZE_V2 = 56, STATE_SIZE_V3 = 57,
+    KEY_HEADER = 5, KEY_SIZE_BYTES = KEY_HEADER + CARD_KEY_MAX, OBJECT_MAX = 256,
     PIV_PATH_SIZE = sizeof(STEADKEY_RECORD_NS_PIV "/certXX")
 };
 static const char state_path[] = STEADKEY_RECORD_NS_STATE "/piv_state";
@@ -43,24 +44,26 @@ static const char *object_path(uint32_t tag)
 steadkey_result piv_state_find_unique(piv_storage_state *out)
 {
     if (!out) return STEADKEY_ERR_INVALID_ARGUMENT;
-    uint8_t wire[STATE_SIZE_V2];
+    uint8_t wire[STATE_SIZE_V3] = {0};
     size_t length = 0;
     vault_item_key key = {0};
     steadkey_result rc = record_prepare_root_key(STEADKEY_SCOPE_PIV, NULL, &key);
     if (rc == STEADKEY_OK) {
-        rc = vault_read_item_limited(state_path, &key, wire, sizeof(wire), STATE_SIZE_V2, &length);
+        rc = vault_read_item_limited(state_path, &key, wire, sizeof(wire), STATE_SIZE_V3, &length);
         if (rc == STEADKEY_ERR_VAULT_ITEM_NOT_FOUND) rc = STEADKEY_ERR_PIV_STATE_NOT_FOUND;
     }
     mbedtls_platform_zeroize(&key, sizeof(key));
     const bool v1 = length == STATE_SIZE_V1 && wire[0] == 1;
     const bool v2 = length == STATE_SIZE_V2 && wire[0] == 2;
-    if (rc == STEADKEY_OK && ((!v1 && !v2) || (wire[1] & ~7u) || wire[5] > sizeof(out->management_key) ||
-        (v2 && (!wire[54] || !wire[55]))))
+    const bool v3 = length == STATE_SIZE_V3 && wire[0] == 3;
+    if (rc == STEADKEY_OK && ((!v1 && !v2 && !v3) || (wire[1] & ~7u) || wire[5] > sizeof(out->management_key) ||
+        (!v1 && (!wire[54] || !wire[55])) || (v3 && !piv_management_touch_valid(wire[56]))))
         rc = STEADKEY_ERR_RECORD_FORMAT_INVALID;
     if (rc == STEADKEY_OK) {
         *out = (piv_storage_state){.pin_default = (wire[1] & 1u) != 0, .puk_default = (wire[1] & 2u) != 0,
             .management_default = (wire[1] & 4u) != 0, .pin_retries = wire[2], .puk_retries = wire[3],
-            .pin_max_retries = v2 ? wire[54] : 3, .puk_max_retries = v2 ? wire[55] : 3,
+            .pin_max_retries = v1 ? 3 : wire[54], .puk_max_retries = v1 ? 3 : wire[55],
+            .management_touch_policy = v3 ? wire[56] : STEADKEY_PIV_TOUCH_NEVER,
             .management_algorithm = wire[4], .management_key_length = wire[5]};
         memcpy(out->pin, wire + 6, sizeof(out->pin));
         memcpy(out->puk, wire + 14, sizeof(out->puk));
@@ -72,12 +75,14 @@ steadkey_result piv_state_find_unique(piv_storage_state *out)
 
 steadkey_result piv_state_upsert(const piv_storage_state *row)
 {
-    if (!row || row->management_key_length > sizeof(row->management_key)) return STEADKEY_ERR_INVALID_ARGUMENT;
+    if (!row || !piv_management_touch_valid(row->management_touch_policy) ||
+        row->management_key_length > sizeof(row->management_key)) return STEADKEY_ERR_INVALID_ARGUMENT;
     const uint8_t pin_max = row->pin_max_retries ? row->pin_max_retries : 3;
     const uint8_t puk_max = row->puk_max_retries ? row->puk_max_retries : 3;
-    uint8_t wire[STATE_SIZE_V2] = {2, (uint8_t)(row->pin_default | (row->puk_default << 1) |
+    uint8_t wire[STATE_SIZE_V3] = {3, (uint8_t)(row->pin_default | (row->puk_default << 1) |
         (row->management_default << 2)), row->pin_retries, row->puk_retries,
-        row->management_algorithm, row->management_key_length, [54] = pin_max, [55] = puk_max};
+        row->management_algorithm, row->management_key_length, [54] = pin_max, [55] = puk_max,
+        [56] = row->management_touch_policy};
     memcpy(wire + 6, row->pin, sizeof(row->pin));
     memcpy(wire + 14, row->puk, sizeof(row->puk));
     memcpy(wire + 22, row->management_key, row->management_key_length);

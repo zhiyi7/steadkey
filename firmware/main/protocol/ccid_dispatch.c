@@ -51,6 +51,15 @@ static void clear_apdu_buffers(void)
     }
 #endif
 }
+
+static void abort_apdu(void)
+{
+    clear_apdu_buffers();
+#if defined(STEADKEY_PIV_FIXTURE) || defined(STEADKEY_USB_PIV)
+    /* Malformed frames never reach the PIV witness decoder. */
+    if (steadkey_ccid_current_app() == STEADKEY_CCID_PIV) usb_ccid_piv_reset();
+#endif
+}
 #endif
 
 static void reset_card_sessions(void)
@@ -85,7 +94,7 @@ size_t steadkey_ccid_dispatch_apdu(const uint8_t *input, size_t length, uint8_t 
 #ifdef STEADKEY_CARD_APPS
     smartcard_apdu request;
     if (!smartcard_apdu_parse(input, length, &request)) {
-        clear_apdu_buffers();
+        abort_apdu();
         return steadkey_ccid_write_status(data, 0, STEADKEY_APDU_SW_WRONG_LENGTH);
     }
     const uint16_t enabled = steadkey_settings_usb_enabled_apps();
@@ -151,7 +160,7 @@ size_t steadkey_ccid_dispatch_apdu(const uint8_t *input, size_t length, uint8_t 
     /* OATH retains its own response pagination but accepts chained input. */
     if (app != STEADKEY_CCID_MANAGEMENT && request.cla == 0x10) {
         if (!request.length || request.le || request.command == 0xc0) {
-            clear_apdu_buffers();
+            abort_apdu();
             return steadkey_ccid_write_status(data, 0, STEADKEY_APDU_SW_WRONG_LENGTH);
         }
         if (!ccid_chain_active) {
@@ -161,11 +170,11 @@ size_t steadkey_ccid_dispatch_apdu(const uint8_t *input, size_t length, uint8_t 
             ccid_chain_p1 = request.p1;
             ccid_chain_p2 = request.p2;
         } else if (request.command != ccid_chain_ins || request.p1 != ccid_chain_p1 || request.p2 != ccid_chain_p2) {
-            clear_apdu_buffers();
+            abort_apdu();
             return steadkey_ccid_write_status(data, 0, STEADKEY_APDU_SW_CONDITIONS_NOT_SATISFIED);
         }
         if (request.length > sizeof(ccid_chain_buf) - ccid_chain_len) {
-            clear_apdu_buffers();
+            abort_apdu();
             return steadkey_ccid_write_status(data, 0, STEADKEY_APDU_SW_WRONG_LENGTH);
         }
         if (request.length) {
@@ -177,7 +186,7 @@ size_t steadkey_ccid_dispatch_apdu(const uint8_t *input, size_t length, uint8_t 
     if (ccid_chain_active) {
         if (request.cla || request.command != ccid_chain_ins || request.p1 != ccid_chain_p1 || request.p2 != ccid_chain_p2 ||
             request.length > sizeof(ccid_chain_buf) - ccid_chain_len) {
-            clear_apdu_buffers();
+            abort_apdu();
             return steadkey_ccid_write_status(data, 0, STEADKEY_APDU_SW_WRONG_LENGTH);
         }
         if (request.length) {

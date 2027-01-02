@@ -33,16 +33,17 @@ steadkey_piv_credential_result steadkey_piv_change(bool puk, const uint8_t old_v
 steadkey_piv_credential_result steadkey_piv_unblock(const uint8_t puk[8], const uint8_t pin[8]);
 steadkey_result steadkey_piv_set_pin_retries(uint8_t pin_retries, uint8_t puk_retries);
 steadkey_result steadkey_piv_get_metadata(uint8_t slot, steadkey_piv_metadata *out);
-steadkey_result steadkey_piv_read_management_key(uint8_t algorithm, uint8_t key[32], size_t *length);
-steadkey_result steadkey_piv_replace_management_key(uint8_t algorithm, const uint8_t *key, uint8_t length);
+steadkey_result steadkey_piv_read_management_key(uint8_t algorithm, uint8_t key[32], size_t *length,
+    uint8_t *policy);
+steadkey_result steadkey_piv_replace_management_key(uint8_t algorithm, const uint8_t *key, uint8_t length,
+    uint8_t policy);
 steadkey_result steadkey_piv_generate(uint8_t slot, uint8_t algorithm, uint8_t pin_policy,
     uint8_t touch_policy, uint8_t *public_key, size_t capacity, size_t *public_key_length);
 steadkey_result steadkey_piv_import(uint8_t slot, uint8_t algorithm, uint8_t pin_policy,
     uint8_t touch_policy, const uint8_t *scalar, size_t length);
 steadkey_result steadkey_piv_attest(uint8_t slot, uint32_t serial, bool writable,
     uint8_t *out, size_t capacity, size_t *length);
-enum { STEADKEY_PIV_PIN_NEVER = 1, STEADKEY_PIV_PIN_ONCE = 2, STEADKEY_PIV_PIN_ALWAYS = 3,
-       STEADKEY_PIV_TOUCH_NEVER = 1, STEADKEY_PIV_TOUCH_ALWAYS = 2, STEADKEY_PIV_TOUCH_CACHED = 3 };
+enum { STEADKEY_PIV_PIN_NEVER = 1, STEADKEY_PIV_PIN_ONCE = 2, STEADKEY_PIV_PIN_ALWAYS = 3 };
 /* One command owns the imported key across authorization. The protocol must
  * finish an admitted operation or clear the handle on denial. Never copy it. */
 typedef struct {

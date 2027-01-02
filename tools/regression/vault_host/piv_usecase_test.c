@@ -18,7 +18,7 @@ bool steadkey_runtime_read_only(void) { return false; }
 bool steadkey_device_backup_active(int64_t now) { (void)now; return false; }
 
 static struct { char name[22]; uint8_t data[2560]; size_t size; } rows[16];
-static const char *fail_write, *fail_remove;
+static const char *fail_write, *fail_remove, *fail_before_commit;
 static int locate(const char *path) {
     for (int i = 0; i < 16; ++i) if (!strcmp(path, rows[i].name)) return i;
     return -1;
@@ -49,6 +49,7 @@ steadkey_result vault_read_item_limited(const char *path, const vault_item_key *
 steadkey_result vault_write_item(const char *p, const vault_item_key *k, const uint8_t *in, size_t n)
 {
     assert(k->bytes[0] == 42 && n <= sizeof(rows[0].data));
+    if (fail_before_commit && !strcmp(p, fail_before_commit)) return STEADKEY_ERR_IO_FAILURE;
     int i = locate(p);
     if (i < 0) for (int j = 0; j < 16; ++j) if (!rows[j].name[0]) { i = j; break; }
     assert(i >= 0);
@@ -87,9 +88,21 @@ steadkey_result record_next_filename(const char *path, vault_namespace_cursor *c
 steadkey_result random_bytes(void *out, size_t n) { memset(out, 0x55, n); return STEADKEY_OK; }
 int64_t platform_time_us(void) { return 1; }
 uint32_t usb_device_serial(void) { return 0x01020304; }
-bool usb_ccid_card_active(void) { return true; }
+static enum { CONFIRM, TIMEOUT, DISCONNECT, RESELECT, LINK_RESET } action;
+static bool capable = true, connected = true, pending;
+static unsigned touches;
+bool local_buttons_confirmation_available(void) { return capable; }
+bool usb_ccid_card_active(void) { return connected; }
+bool platform_link_reset_pending(void) { return pending; }
 bool usb_card_confirm_touch(int64_t timeout, bool (*valid)(uint32_t), uint32_t epoch)
-{ return timeout == INT64_C(15000000) && valid(epoch); }
+{
+    assert(timeout == INT64_C(15000000) && valid(epoch));
+    ++touches;
+    if (action == RESELECT) steadkey_piv_session_reset();
+    if (action == DISCONNECT) connected = false;
+    if (action == LINK_RESET) pending = true;
+    return action != TIMEOUT; /* Deliberately allow late success after cancellation. */
+}
 steadkey_result steadkey_aes_block(const uint8_t *k, size_t l, const uint8_t in[16], uint8_t out[16])
 { assert(k && l); memcpy(out, in, 16); return STEADKEY_OK; }
 steadkey_result steadkey_p256_generate(uint8_t scalar[32], uint8_t key[65])
@@ -127,6 +140,118 @@ static unsigned command(uint8_t ins,uint8_t p1,uint8_t p2,const uint8_t *data,si
     response_length = n - 2;
     return (unsigned)buffer[n-2] << 8 | buffer[n-1];
 }
+static void check_select(void)
+{
+    const uint8_t aid[] = {0xa0,0,0,3,8,0,0,0x10,0,1,0};
+    const uint8_t expected[] = {0x61,0x11,0x4f,6,0,0,0x10,0,1,0,0x79,7,0x4f,5,0xa0,0,0,3,8,0x90,0};
+    assert(usb_ccid_piv_matches(aid, 5) && usb_ccid_piv_matches(aid, sizeof(aid)));
+    assert(!usb_ccid_piv_matches(aid, 4) && !usb_ccid_piv_matches(aid, sizeof(aid)+1));
+    smartcard_apdu req = {.command=0xa4, .p1=4, .data=aid, .length=sizeof(aid)};
+    assert(usb_ccid_piv_apdu(&req, buffer, sizeof(expected)) == sizeof(expected));
+    assert(!memcmp(buffer, expected, sizeof(expected)));
+    assert(usb_ccid_piv_apdu(&req, buffer, sizeof(expected)-1) == 2 && buffer[0] == 0x67 && !buffer[1]);
+    assert(command(0xa4,4,0x0c,aid,5) == 0x9000 && !response_length);
+    assert(command(0xa4,4,1,aid,5) == 0x6a86 && !response_length);
+    assert(command(0xa4,0,0,aid,5) == 0x6a86 && !response_length);
+}
+
+static void check_management_metadata(uint8_t algorithm, uint8_t policy, bool factory)
+{
+    const uint8_t expected[] = {1,1,algorithm,2,2,0,policy,5,1,factory};
+    assert(command(0xf7,0,0x9b,NULL,0) == 0x9000 && response_length == sizeof(expected));
+    assert(!memcmp(buffer, expected, sizeof(expected)));
+}
+
+static void check_management_touch(void)
+{
+    const uint8_t begin[] = {0x7c,2,0x80,0};
+    uint8_t finish[38] = {0x7c,36,0x80,16,[20]=0x81,[21]=16};
+    const uint8_t first[19] = {8,0x9b,16,42}, second[27] = {10,0x9b,24,43};
+    check_management_metadata(10,1,true);
+    assert(command(0xff,255,254,first,sizeof(first)) == 0x6982);
+    assert(command(0x87,10,0x9b,begin,sizeof(begin)) == 0x9000);
+    memcpy(finish+4, buffer+4, 16);
+    assert(command(0x87,10,0x9b,finish,sizeof(finish)) == 0x9000 && !touches);
+    assert(command(0xff,254,254,first,sizeof(first)) == 0x6a86);
+    assert(command(0xff,255,253,first,sizeof(first)) == 0x6a86);
+    assert(command(0xff,255,254,first,sizeof(first)-1) == 0x6a80);
+    capable = false;
+    assert(command(0xff,255,254,first,sizeof(first)) == 0x6985);
+    check_management_metadata(10,1,true);
+    capable = true;
+    assert(command(0xff,255,254,first,sizeof(first)) == 0x9000);
+    usb_ccid_piv_reset();
+    assert(!steadkey_piv_admin_granted());
+    check_management_metadata(8,2,false);
+    int state = locate("state/piv_state");
+    assert(state >= 0 && rows[state].size == 57 && rows[state].data[0] == 3);
+    rows[state].size = 56;
+    assert(command(0xf7,0,0x9b,NULL,0) == 0x6581);
+    rows[state].size = 57;
+    rows[state].data[56] = 3;
+    assert(command(0xf7,0,0x9b,NULL,0) == 0x6581);
+    assert(command(0x87,8,0x9b,begin,sizeof(begin)) == 0x6581);
+    rows[state].data[56] = 2;
+    capable = false;
+    assert(command(0x87,8,0x9b,begin,sizeof(begin)) == 0x6982);
+    capable = true;
+    assert(command(0x87,8,0x9b,begin,sizeof(begin)) == 0x9000);
+    const smartcard_apdu short_reply = {.command=0x87, .p1=8, .p2=0x9b, .data=finish,
+        .length=sizeof(finish), .le=19};
+    assert(usb_ccid_piv_apdu(&short_reply, buffer, sizeof(buffer)) == 2 && buffer[0] == 0x67);
+    assert(command(0x87,8,0x9b,finish,sizeof(finish)) == 0x6982);
+    assert(command(0x87,8,0x9b,begin,sizeof(begin)) == 0x9000);
+    assert(command(0x87,10,0x9b,finish,sizeof(finish)) == 0x6a86);
+    assert(command(0x87,8,0x9b,finish,sizeof(finish)) == 0x6982);
+    assert(command(0x87,8,0x9b,begin,sizeof(begin)) == 0x9000);
+    check_select();
+    assert(command(0x87,8,0x9b,finish,sizeof(finish)) == 0x6982);
+    assert(command(0x87,8,0x9b,begin,sizeof(begin)) == 0x9000);
+    finish[4] ^= 1;
+    assert(command(0x87,8,0x9b,finish,sizeof(finish)) == 0x6982 && !touches);
+    finish[4] ^= 1;
+    for (action = TIMEOUT; action <= LINK_RESET; ++action) {
+        const unsigned before = touches;
+        assert(command(0x87,8,0x9b,begin,sizeof(begin)) == 0x9000 && touches == before);
+        assert(command(0x87,8,0x9b,finish,sizeof(finish)) == 0x6982 && !response_length);
+        connected = true;
+        pending = false;
+        assert(command(0x87,8,0x9b,finish,sizeof(finish)) == 0x6982 && touches == before+1);
+        assert(command(0xff,255,255,second,sizeof(second)) == 0x6982);
+    }
+    action = CONFIRM;
+    for (unsigned i = 0; i < 2; ++i) {
+        const unsigned before = touches;
+        if (i) steadkey_piv_cache_touch(1);
+        assert(command(0x87,8,0x9b,begin,sizeof(begin)) == 0x9000 && !steadkey_piv_admin_granted());
+        assert(touches == before);
+        assert(command(0x87,8,0x9b,finish,sizeof(finish)) == 0x9000 && touches == before+1);
+        assert(steadkey_piv_touch_cached(1) == (i != 0));
+    }
+    uint8_t snapshot[57];
+    memcpy(snapshot, rows[state].data, sizeof(snapshot));
+    fail_before_commit = "state/piv_state";
+    assert(command(0xff,255,255,second,sizeof(second)) == 0x6581 && !steadkey_piv_admin_granted());
+    fail_before_commit = NULL;
+    assert(!memcmp(snapshot, rows[state].data, sizeof(snapshot)));
+    assert(command(0x87,8,0x9b,begin,sizeof(begin)) == 0x9000);
+    assert(command(0x87,8,0x9b,finish,sizeof(finish)) == 0x9000);
+    /* Even a post-commit error must never mix the two generations. */
+    fail_write = "state/piv_state";
+    assert(command(0xff,255,255,second,sizeof(second)) == 0x6581 && !steadkey_piv_admin_granted());
+    fail_write = NULL;
+    usb_ccid_piv_reset();
+    check_management_metadata(10,1,false);
+    assert(!memcmp(rows[state].data+22, second+3, 24));
+    const unsigned before = touches;
+    assert(command(0x87,10,0x9b,begin,sizeof(begin)) == 0x9000);
+    assert(command(0x87,10,0x9b,finish,sizeof(finish)) == 0x9000 && touches == before);
+    assert(command(0xff,255,254,second,sizeof(second)) == 0x9000);
+    assert(command(0xff,255,255,second,sizeof(second)) == 0x9000);
+    check_management_metadata(10,1,false);
+    usb_ccid_piv_reset();
+}
+
 static void check_rsa_import_encoding(void)
 {
     /* Exercise short CRT fields deterministically, independent of generated keys. */
@@ -147,17 +272,22 @@ static void check_rsa_import_encoding(void)
 int main(int argc, char **argv)
 {
     check_rsa_import_encoding();
+    check_management_touch();
     const uint8_t pin[8] = {'1','2','3','4','5','6',0xff,0xff}, bad[16] = {0};
     const uint8_t printed[] = {0x5c,3,0x5f,0xc1,9};
     assert(command(0xcb,0x3f,0xff,printed,sizeof(printed))==0x6982);
     assert(command(0x20,0,0x80,NULL,0)==0x63c3);
     assert(command(0x20,0,0x80,bad,8)==0x63c2);
     int state = locate("state/piv_state");
-    assert(state >= 0 && rows[state].size == 56);
+    assert(state >= 0 && rows[state].size == 57);
+    rows[state].size = 56;
+    rows[state].data[0] = 2;
+    check_management_metadata(10,1,false);
     rows[state].size = 54;
     rows[state].data[0] = 1;
     piv_storage_state migrated;
     assert(piv_state_find_unique(&migrated) == STEADKEY_OK && migrated.pin_retries == 2 &&
+           migrated.management_touch_policy == STEADKEY_PIV_TOUCH_NEVER &&
            migrated.pin_max_retries == 3 && migrated.puk_max_retries == 3 && !memcmp(migrated.pin, pin, 8));
     usb_ccid_piv_reset();
     assert(command(0x20,0,0x80,NULL,0)==0x63c2);
@@ -297,9 +427,14 @@ int main(int argc, char **argv)
     assert(command(0xf7,0,0x81,NULL,0)==0x9000 && buffer[5]==7 && buffer[6]==7);
     assert(command(0x20,0,0x80,bad,8)==0x63c4);
     assert(command(0x20,0,0x80,pin,8)==0x9000);
+    const uint8_t reset_key[35] = {12,0x9b,32,44};
+    assert(command(0xff,255,254,reset_key,sizeof(reset_key)) == 0x9000);
     for (unsigned i = 0; i < 5; ++i) assert(command(0x20,0,0x80,bad,8) == 0x63c4 - i);
     for (unsigned i = 0; i < 7; ++i) assert(command(0x24,0,0x81,bad,16) == 0x63c6 - i);
+    check_management_metadata(12,2,false);
     assert(command(0xfb,0,0,NULL,0) == 0x9000);
+    assert(!steadkey_piv_admin_granted());
+    check_management_metadata(10,1,true);
     assert(locate("piv/keyf9") >= 0 && locate("piv/certf9") >= 0 && locate("piv/key9a") < 0);
     assert(piv_records_clear() == STEADKEY_OK && locate("piv/keyf9") < 0 && locate("piv/certf9") < 0);
     puts("PASS PIV APDU, typed Record, independent durable retries, Ed25519/X25519, attestation 0xF9, SET PIN RETRIES 0xFA, move/delete and reset");

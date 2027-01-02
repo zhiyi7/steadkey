@@ -38,6 +38,7 @@ bool local_buttons_select(local_button_owner owner, int64_t request_started_us, 
 void local_buttons_set_usb_output(bool connected);
 bool local_buttons_take(local_button_event *event);
 bool local_buttons_take_through(local_button_event *event, int64_t through);
+bool local_buttons_confirmation_available(void);
 bool local_buttons_waiting_confirmation(void);
 /* Nonblocking: true means bound, not confirmed. Both the synchronous
  * wrapper and asynchronous callers use this entry. Complete or cancel

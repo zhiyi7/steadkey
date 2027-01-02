@@ -120,6 +120,39 @@ class CardDriverTest(unittest.TestCase):
             cards.run(cards.parse_args(argv))
             exercise.assert_called_once()
 
+    def test_piv_select_properties_and_status(self):
+        with (patch.object(cards, "SmartCardProtocol") as proto, patch.object(cards, "PivSession") as session):
+            send = proto.return_value.send_apdu
+            piv = session.return_value
+            piv.get_serial.return_value = 44
+            piv.get_pin_metadata.return_value = SimpleNamespace(attempts_remaining=3, total_attempts=3)
+            piv.get_management_key_metadata.return_value = SimpleNamespace(touch_policy=cards.TOUCH_POLICY.NEVER)
+            send.side_effect = [cards.PIV_PROPERTIES, b"", cards.PIV_PROPERTIES, b"", cards.ApduError(b"", 0x6A86)]
+            cards.check_piv(None, 44)
+            send.side_effect = [bytes.fromhex("610d4f0b") + cards.PIV_AID]
+            with self.assertRaisesRegex(AssertionError, "PIX/RID"):
+                cards.check_piv(None, 44)
+
+    def test_management_fixture_gates(self):
+        with (patch.object(cards, "PivSession") as session, patch.object(cards, "getpass") as secret,
+              patch("builtins.input", return_value="cancel")):
+            piv = session.return_value
+            meta = piv.get_management_key_metadata.return_value
+            meta.default_value = True
+            for case in ("piv-management-enable", "piv-management-after-reboot", "piv-management-reset"):
+                with self.assertRaises(AssertionError):
+                    cards.EXERCISES[case](None, 44)
+            secret.assert_not_called()
+            meta.default_value = False
+            meta.touch_policy = cards.TOUCH_POLICY.ALWAYS
+            meta.key_type = cards.MANAGEMENT_KEY_TYPE.AES128
+            secret.return_value = "42" * 16
+            with self.assertRaisesRegex(AssertionError, "cancelled"):
+                cards.exercise_management_reset(None, 44)
+            piv.reset.assert_not_called()
+            piv.authenticate.assert_not_called()
+            piv.set_management_key.assert_not_called()
+
     def test_occupied_piv_slot_does_not_authenticate_or_write(self):
         piv = Mock()
         with patch.object(cards, "PivSession", return_value=piv):

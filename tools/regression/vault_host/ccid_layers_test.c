@@ -86,6 +86,12 @@ int main(void)
     expect_route(get_data, sizeof(get_data), 0x67, 0);
     expect_route(get_data, sizeof(get_data), 0x94, 0xca);
     expect_route(select_piv, sizeof(select_piv), 0x95, 0xa4);
+    const uint8_t truncated[] = {0, 0x87, 0x0a, 0x9b, 38, 0x7c};
+    const uint8_t witness_key[24] = {1};
+    assert(steadkey_piv_issue_witness(witness_key, sizeof(witness_key), out));
+    const uint32_t before = steadkey_piv_session_epoch();
+    expect_route(truncated, sizeof(truncated), 0x67, 0);
+    assert(steadkey_piv_session_epoch() != before);
     const uint32_t epoch = steadkey_piv_session_epoch();
     steadkey_piv_pin_result(true, true);
     assert(steadkey_piv_pin_granted(true));
@@ -116,11 +122,15 @@ int main(void)
 
     uint8_t key[24] = {1}, proof[16], challenge[16] = {2};
     memset(proof, 0x42, sizeof(proof));
+    expect_route(select_piv, sizeof(select_piv), 0x95, 0xa4);
     assert(steadkey_piv_issue_witness(key, sizeof(key), out));
-    assert(steadkey_piv_finish_witness(NULL, NULL, key, sizeof(key), out) == STEADKEY_ERR_PIV_WITNESS_DENIED);
-    assert(steadkey_piv_finish_witness(proof, challenge, key, sizeof(key), out) == STEADKEY_ERR_PIV_WITNESS_DENIED);
+    assert(steadkey_ccid_dispatch_apdu(select_mgmt, sizeof(select_mgmt), out, sizeof(out)) == 7);
+    assert(steadkey_piv_finish_witness(proof, challenge, key, sizeof(key), out, NULL) == STEADKEY_ERR_PIV_WITNESS_DENIED);
     assert(steadkey_piv_issue_witness(key, sizeof(key), out));
-    assert(steadkey_piv_finish_witness(proof, challenge, key, sizeof(key), out) == STEADKEY_OK);
+    assert(steadkey_piv_finish_witness(NULL, NULL, key, sizeof(key), out, NULL) == STEADKEY_ERR_PIV_WITNESS_DENIED);
+    assert(steadkey_piv_finish_witness(proof, challenge, key, sizeof(key), out, NULL) == STEADKEY_ERR_PIV_WITNESS_DENIED);
+    assert(steadkey_piv_issue_witness(key, sizeof(key), out));
+    assert(steadkey_piv_finish_witness(proof, challenge, key, sizeof(key), out, NULL) == STEADKEY_OK);
     assert(steadkey_piv_admin_granted());
     steadkey_ccid_link_lost();
     assert(!steadkey_piv_admin_granted());

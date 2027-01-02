@@ -469,7 +469,9 @@ int main(int argc, char **argv)
     puts("PASS native business trace: nested calls, parse input/result and overflow detection");
     board_hardware_init();
     board_lights(now, false, true, false);
+    assert(!local_buttons_confirmation_available());
     assert(local_buttons_start(usb_only, usb_only ? 0 : 5000, 3000));
+    assert(local_buttons_confirmation_available());
     local_buttons_select(LOCAL_BUTTONS_IDLE, 0, false);
     assert(wait(20000, 60000, 200000, true) == BOARD_TOUCH_CONFIRMED);
     assert(wait(20000, 60000, 200000, false) == BOARD_TOUCH_CONFIRMED);

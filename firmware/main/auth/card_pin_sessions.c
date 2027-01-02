@@ -39,23 +39,33 @@ void steadkey_piv_consume_fresh_pin(void) { piv.pin_fresh = false; }
 bool steadkey_piv_touch_cached(int64_t now) { return piv.touch_cached_until && now < piv.touch_cached_until; }
 void steadkey_piv_cache_touch(int64_t now) { piv.touch_cached_until = now + INT64_C(15000000); }
 bool steadkey_piv_admin_granted(void) { return piv.admin; }
-void steadkey_piv_admin_revoke(void) { piv.admin = false; }
+void steadkey_piv_discard_witness(void)
+{
+    piv.witness_issued = false;
+    mbedtls_platform_zeroize(piv.witness, sizeof(piv.witness));
+}
+
+void steadkey_piv_admin_revoke(void)
+{
+    piv.admin = false;
+    steadkey_piv_discard_witness();
+}
 
 bool steadkey_piv_issue_witness(const uint8_t *key, size_t key_length, uint8_t out[16])
 {
+    steadkey_piv_admin_revoke();
     piv.witness_issued = random_bytes(piv.witness, sizeof(piv.witness)) == STEADKEY_OK &&
         !steadkey_aes_block(key, key_length, piv.witness, out);
     return piv.witness_issued;
 }
 
 steadkey_piv_witness_result steadkey_piv_finish_witness(const uint8_t *proof, const uint8_t *challenge,
-    const uint8_t *key, size_t key_length, uint8_t out[16])
+    const uint8_t *key, size_t key_length, uint8_t out[16], bool (*confirm)(void))
 {
     const bool accepted = piv.witness_issued && proof && challenge &&
         !mbedtls_ct_memcmp(proof, piv.witness, sizeof(piv.witness));
-    piv.witness_issued = false;
-    mbedtls_platform_zeroize(piv.witness, sizeof(piv.witness));
-    if (!accepted) return STEADKEY_ERR_PIV_WITNESS_DENIED;
+    steadkey_piv_admin_revoke();
+    if (!accepted || (confirm && !confirm())) return STEADKEY_ERR_PIV_WITNESS_DENIED;
     if (steadkey_aes_block(key, key_length, challenge, out)) return STEADKEY_ERR_PIV_WITNESS_COMPUTATION_FAILED;
     piv.admin = true;
     return STEADKEY_OK;

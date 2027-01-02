@@ -6,7 +6,7 @@
 typedef struct {
     uint8_t pin[8], puk[8], pin_retries, puk_retries;
     uint8_t pin_max_retries, puk_max_retries;
-    uint8_t management_algorithm, management_key_length, management_key[32];
+    uint8_t management_algorithm, management_touch_policy, management_key_length, management_key[32];
     bool pin_default, puk_default, management_default;
 } piv_storage_state;
 typedef struct { uint8_t algorithm; uint16_t length; uint8_t bytes[CARD_KEY_MAX]; } piv_slot_key;
